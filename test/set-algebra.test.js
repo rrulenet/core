@@ -6,6 +6,28 @@ import { SetAlgebra } from '../dist/index.mjs';
 import { datetime, Frequency, RRule, RRuleSet } from './support/compat.js';
 import { DateSource, SetEngine } from '../dist/engine.mjs';
 
+test('materialized unions preserve nanosecond order and the first zone for a shared instant', () => {
+  const utc = Temporal.Instant.fromEpochNanoseconds(-1n).toZonedDateTimeISO('UTC');
+  const chicago = utc.withTimeZone('America/Chicago');
+  const next = utc.add({ nanoseconds: 1 });
+  const later = next.add({ nanoseconds: 1 });
+  const source = values => ({ kind: 'source', source: { all: () => values } });
+  const ordered = Object.freeze([utc, next, later]);
+  const singleton = { kind: 'union', expressions: [source(ordered)] };
+  const first = new SetEngine(singleton).all();
+  first.reverse();
+  assert.deepEqual(new SetEngine(singleton).all().map(value => value.epochNanoseconds), [-1n, 0n, 1n]);
+
+  for (const expressions of [
+    [source([chicago, utc]), source([next, later])],
+    [source([later, chicago]), singleton],
+  ]) {
+    const values = new SetEngine({ kind: 'union', expressions }).all();
+    assert.deepEqual(values.map(value => value.epochNanoseconds), [-1n, 0n, 1n]);
+    assert.equal(values[0], chicago);
+  }
+});
+
 test('set/algebra: union composes rule and explicit date sources without RRuleSet', () => {
   const expression = SetAlgebra.union(
     new RRule({

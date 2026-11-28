@@ -140,12 +140,23 @@ function *iterateFilteredWindow(
   }
 }
 
+function unionAll(expressions: SetExpression[], budget: CandidateBudget): Temporal.ZonedDateTime[] {
+  const values = expressions.flatMap(entry => evaluateAll(entry, budget));
+  let previous: bigint | undefined;
+  for (const value of values) {
+    const stamp = value.epochNanoseconds;
+    if (previous !== undefined && stamp <= previous) return dedupeByInstant(values);
+    previous = stamp;
+  }
+  return values;
+}
+
 function evaluateAll(expression: SetExpression, budget: CandidateBudget): Temporal.ZonedDateTime[] {
   switch (expression.kind) {
     case 'source':
       return expression.source.all(budget);
     case 'union':
-      return dedupeByInstant(expression.expressions.flatMap(entry => evaluateAll(entry, budget)));
+      return unionAll(expression.expressions, budget);
     case 'intersection': {
       if (!expression.expressions.length) return [];
       const [first, ...rest] = expression.expressions.map(entry => evaluateAll(entry, budget));
@@ -310,7 +321,8 @@ export class SetEngine {
 
   all(): Temporal.ZonedDateTime[] {
     if (this.allCache) return this.allCache;
-    this.allCache = evaluateAll(this.expression, new CandidateBudget(this.maxCandidateEvaluations)).sort(compareByInstant);
+    const values = evaluateAll(this.expression, new CandidateBudget(this.maxCandidateEvaluations));
+    this.allCache = this.expression.kind === 'union' ? values : values.sort(compareByInstant);
     return this.allCache;
   }
 

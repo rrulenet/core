@@ -1743,6 +1743,22 @@ function hasReachableClock(spec: RuleSpec): boolean {
 // date set small, but materialize only the selected slots, even for a dense
 // yearly rule. Positional ranks belong to the full period, before clipping.
 function calendarPeriodDates(cursor: Temporal.ZonedDateTime, spec: RuleSpec): Temporal.ZonedDateTime[] {
+  // With one final position, every earlier date precedes every clock slot
+  // on the last matching date. Keep that date before clipping any bounds.
+  if (spec.freq === 'MONTHLY' && spec.bysetpos?.length === 1 && spec.bysetpos[0] === -1 &&
+      cursor.calendarId === 'iso8601' && spec.byweekday?.length &&
+      !spec.bymonthday?.length && !spec.byyearday?.length && !spec.byweekno?.length &&
+      spec.byeaster === undefined && spec.byweekday.every(({ weekday, ordinal }) =>
+        !ordinal && Number.isInteger(weekday) && weekday >= 0 && weekday < 7)) {
+    if (!matchesByMonth(cursor, spec)) return [];
+    const lastDay = cursor.daysInMonth;
+    const lastWeekday = (cursor.dayOfWeek - 1 + lastDay - cursor.day) % 7;
+    let daysBack = 6;
+    for (const { weekday } of spec.byweekday) {
+      daysBack = Math.min(daysBack, (lastWeekday - weekday + 7) % 7);
+    }
+    return [cursor.with({ day: lastDay - daysBack })];
+  }
   return emitForPeriod(cursor, { ...spec, byhour: [0], byminute: [0], bysecond: [0], bysetpos: undefined });
 }
 

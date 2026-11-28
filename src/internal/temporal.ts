@@ -9,7 +9,7 @@ export function dateToZdt(date: Date, tzid: string): Temporal.ZonedDateTime {
 }
 
 export function zdtToDate(zdt: Temporal.ZonedDateTime): Date {
-  return new Date(zdt.toInstant().epochMilliseconds);
+  return new Date(zdt.epochMilliseconds);
 }
 
 export function compareByInstant(a: Temporal.ZonedDateTime, b: Temporal.ZonedDateTime): number {

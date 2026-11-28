@@ -68,6 +68,8 @@ export interface SourceQuery {
   before(before: Temporal.Instant, inc: boolean, budget?: CandidateBudget): Temporal.ZonedDateTime | null;
   occursAt?(instant: Temporal.Instant, budget?: CandidateBudget): boolean;
   all(budget?: CandidateBudget): Temporal.ZonedDateTime[];
+  /** All instants in strictly increasing order, or undefined if the source needs Temporal expansion. */
+  allEpochNanoseconds?(budget?: CandidateBudget): readonly bigint[] | undefined;
   iterate?(budget?: CandidateBudget): IterableIterator<Temporal.ZonedDateTime>;
   iterateWindow?(window: QueryWindow, budget?: CandidateBudget): IterableIterator<Temporal.ZonedDateTime>;
   toTextDescription?(options?: ToTextOptions): string;

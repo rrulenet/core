@@ -68,6 +68,24 @@ test('UTC weekday ranking handles distant bounds without materializing COUNT', (
   assert.equal(source.before(bound, true).toInstant().toString(), '2049-12-31T09:00:00.123456789Z');
 });
 
+test('UTC numeric ranks preserve exact instants and charge the query budget even when cached', () => {
+  const dtstart = Temporal.ZonedDateTime.from('1969-12-31T23:59:59.999999999[UTC]');
+  const spec = { dtstart, tzid: 'UTC', freq: 'WEEKLY', interval: 1, wkst: 6, count: 3,
+    byweekday: [{ weekday: 4 }, { weekday: 2 }, { weekday: 2 }] };
+  const source = new RuleSource(spec);
+  const set = { kind: 'union', expressions: [{ kind: 'source', source }] };
+  const expected = [-1n, 2n * 86_400_000_000_000n - 1n, 7n * 86_400_000_000_000n - 1n];
+  const limited = new SetEngine(set, 2);
+  assert.throws(() => limited.allEpochNanoseconds(), { code: 'RECURRENCE_SEARCH_LIMIT' });
+  const stamps = new SetEngine(set, 3).allEpochNanoseconds();
+  assert.deepEqual(stamps, expected);
+  assert.throws(() => { stamps[0] = 0n; }, TypeError);
+  assert.throws(() => limited.allEpochNanoseconds(), { code: 'RECURRENCE_SEARCH_LIMIT' });
+  assert.deepEqual(source.all().map(value => value.epochNanoseconds), expected);
+  assert.deepEqual(new RuleSource({ ...spec, count: 0 }).allEpochNanoseconds(), []);
+  assert.equal(new RuleSource({ ...spec, tzid: 'America/Chicago', dtstart: dtstart.withTimeZone('America/Chicago') }).allEpochNanoseconds(), undefined);
+});
+
 test('COUNT queries agree with expansion for date and positional filters, UNTIL and named zones', () => {
   const input = { dtstart: Temporal.ZonedDateTime.from('2026-01-05T09:00:00[UTC]'), tzid: 'UTC', freq: 'DAILY', interval: 1,
     wkst: 0, count: 3, byweekday: [0, 1, 2, 3, 4].map(weekday => ({ weekday })) };

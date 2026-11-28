@@ -22,6 +22,10 @@ type TextQueryMethods = QueryMethods & {
 export class QueryMethodsSource implements SourceQuery {
   constructor(private readonly query: QueryMethods, private readonly source?: SourceQuery) {}
 
+  allEpochNanoseconds(budget?: CandidateBudget): readonly bigint[] | undefined {
+    return this.source?.allEpochNanoseconds?.(budget);
+  }
+
   all(budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime[] {
     if (this.source) return this.source.all(budget);
     const values = this.query.all();

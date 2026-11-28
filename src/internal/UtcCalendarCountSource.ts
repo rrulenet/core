@@ -48,6 +48,7 @@ export class UtcCalendarCountSource implements SourceQuery {
   private readonly cycleSize: bigint;
   private readonly first: bigint;
   private readonly end: bigint;
+  private stampCache?: readonly bigint[];
 
   private constructor(
     private readonly origin: bigint,
@@ -89,9 +90,12 @@ export class UtcCalendarCountSource implements SourceQuery {
     return cycle * this.cycleSize + BigInt(lo);
   }
 
+  private stampAt(index: bigint): bigint {
+    return this.origin + index / this.cycleSize * this.cycle + this.offsetAt(Number(index % this.cycleSize));
+  }
+
   private at(index: bigint): Temporal.ZonedDateTime {
-    const stamp = this.origin + index / this.cycleSize * this.cycle + this.offsetAt(Number(index % this.cycleSize));
-    return Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO('UTC');
+    return Temporal.Instant.fromEpochNanoseconds(this.stampAt(index)).toZonedDateTimeISO('UTC');
   }
 
   after(bound: Temporal.Instant, inc: boolean, budget?: CandidateBudget): Temporal.ZonedDateTime | null {
@@ -137,6 +141,14 @@ export class UtcCalendarCountSource implements SourceQuery {
 
   all(budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime[] {
     return this.range(this.first, this.end, budget);
+  }
+
+  allEpochNanoseconds(budget: CandidateBudget = new CandidateBudget()): readonly bigint[] {
+    budget.spend(Number(this.end - this.first));
+    if (this.stampCache) return this.stampCache;
+    const stamps: bigint[] = [];
+    for (let index = this.first; index < this.end; index++) stamps.push(this.stampAt(index));
+    return this.stampCache = Object.freeze(stamps);
   }
 
   *iterate(budget: CandidateBudget = new CandidateBudget()): Generator<Temporal.ZonedDateTime> {

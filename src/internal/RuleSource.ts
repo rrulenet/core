@@ -1469,6 +1469,10 @@ export class RuleSource implements SourceQuery {
     return dedupeSortedByInstant(out);
   }
 
+  allEpochNanoseconds(budget: CandidateBudget = new CandidateBudget()): readonly bigint[] | undefined {
+    return this.calendar?.allEpochNanoseconds(budget);
+  }
+
   all(budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime[] {
     if (this.calendar) return this.calendar.all(budget);
     if (this.allCache) {
@@ -2000,6 +2004,10 @@ class CalendarRuleSource implements SourceQuery {
       index++;
     }
     throw new RecurrenceSearchLimitError();
+  }
+
+  allEpochNanoseconds(budget: CandidateBudget): readonly bigint[] | undefined {
+    if (this.rankedCount instanceof UtcCalendarCountSource) return this.rankedCount.allEpochNanoseconds(budget);
   }
 
   all(budget: CandidateBudget): Temporal.ZonedDateTime[] {

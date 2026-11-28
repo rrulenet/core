@@ -300,6 +300,14 @@ export class SetEngine {
 
   constructor(private readonly expression: SetExpression, private readonly maxCandidateEvaluations?: number) {}
 
+  allEpochNanoseconds(): readonly bigint[] | undefined {
+    const expression = this.expression.kind === 'union' && this.expression.expressions.length === 1
+      ? this.expression.expressions[0] : this.expression;
+    if (expression?.kind === 'source') {
+      return expression.source.allEpochNanoseconds?.(new CandidateBudget(this.maxCandidateEvaluations));
+    }
+  }
+
   all(): Temporal.ZonedDateTime[] {
     if (this.allCache) return this.allCache;
     this.allCache = evaluateAll(this.expression, new CandidateBudget(this.maxCandidateEvaluations)).sort(compareByInstant);

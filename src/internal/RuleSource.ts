@@ -9,6 +9,9 @@ import { UtcCalendarCountSource } from './UtcCalendarCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
 const timePartsCache = new WeakMap<RuleSpec, { hours?: number[]; minutes?: number[]; seconds?: number[] }>();
+// Temporal spans 100 million days on either side of the epoch. Expand boundary
+// weeks in full so an out-of-range weekday still raises the usual RangeError.
+const COMPLETE_WEEK_LIMIT_MS = (100_000_000 - 7) * 86_400_000;
 
 function matchesWeekday(date: Temporal.ZonedDateTime, weekday: number): boolean {
   return date.dayOfWeek === weekday + 1;
@@ -1772,6 +1775,37 @@ function calendarPeriodDates(cursor: Temporal.ZonedDateTime, spec: RuleSpec): Te
   return emitForPeriod(cursor, { ...spec, byhour: [0], byminute: [0], bysecond: [0], bysetpos: undefined });
 }
 
+// Weekly cursors carry DTSTART's wall clock on a nominal ISO/UTC timeline.
+// Offsets on that timeline are independent of transitions in the output zone.
+function weeklySlotOffsets(spec: RuleSpec): number[] | undefined {
+  const { dtstart, byweekday, wkst } = spec;
+  if (spec.freq !== 'WEEKLY' || spec.tzid === 'UTC' || dtstart.calendarId !== 'iso8601' ||
+      spec.count === undefined || spec.until || spec.rscale || spec.byeaster !== undefined ||
+      !byweekday?.length || !Number.isInteger(wkst) || wkst < 0 || wkst > 6 ||
+      byweekday.some(({ weekday, ordinal }) => ordinal !== undefined || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) ||
+      [spec.bymonth, spec.bymonthday, spec.byyearday, spec.byweekno, spec.bysetpos].some(list => list?.length)) return;
+
+  if ([spec.byhour, spec.byminute, spec.bysecond].some(list => list && list.length !== 1)) return;
+  const hour = spec.byhour?.[0] ?? dtstart.hour;
+  const minute = spec.byminute?.[0] ?? dtstart.minute;
+  const second = spec.bysecond?.[0] ?? dtstart.second;
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59 ||
+      !Number.isInteger(second) || second < 0 || second > 59) return;
+  const clockShift = (hour - dtstart.hour) * 3600 + (minute - dtstart.minute) * 60 + second - dtstart.second;
+  const offsets = byweekday.map(({ weekday }) => (weekday - wkst + 7) % 7 * 86400 + clockShift);
+  return [...new Set(offsets)].sort((a, b) => a - b);
+}
+
+function *weeklySlotCandidates(
+  cursor: Temporal.ZonedDateTime, offsets: number[], lower?: Temporal.ZonedDateTime, upper?: Temporal.ZonedDateTime,
+): Generator<Temporal.ZonedDateTime> {
+  for (const seconds of offsets) {
+    const candidate = seconds === 0 ? cursor : cursor.add({ seconds });
+    if (upper && candidate.epochNanoseconds > upper.epochNanoseconds) break;
+    if (!lower || candidate.epochNanoseconds >= lower.epochNanoseconds) yield candidate;
+  }
+}
+
 function *calendarPeriodCandidates(
   cursor: Temporal.ZonedDateTime,
   spec: RuleSpec,
@@ -1940,6 +1974,7 @@ class CalendarRuleSource implements SourceQuery {
     let attempts = 0;
     let skippedDays = 0;
     const spec = this.spec;
+    const weeklyOffsets = weeklySlotOffsets(spec);
     function *drain(): Generator<Temporal.ZonedDateTime> {
       for (const candidate of dedupeByInstant(pending)) {
         const stamp = candidate.epochNanoseconds;
@@ -1983,10 +2018,15 @@ class CalendarRuleSource implements SourceQuery {
         }
       }
       const subdailySlots = this.subdaily ? subdailyCandidatesForPeriod(cursor, this.spec) : null;
-      const candidates = subdailySlots
-        ? applyBySetPos(subdailySlots.filter(value => matchesTimeSelectors(value, this.spec)), this.spec)
-        : calendarPeriodCandidates(cursor, this.spec, lower, nominalEnd);
-      if (subdailySlots) budget.spend(subdailySlots.length);
+      let candidates: Iterable<Temporal.ZonedDateTime>;
+      if (subdailySlots) {
+        candidates = applyBySetPos(subdailySlots.filter(value => matchesTimeSelectors(value, this.spec)), this.spec);
+        budget.spend(subdailySlots.length);
+      } else if (weeklyOffsets && Math.abs(cursor.epochMilliseconds) < COMPLETE_WEEK_LIMIT_MS) {
+        candidates = weeklySlotCandidates(cursor, weeklyOffsets, lower, nominalEnd);
+      } else {
+        candidates = calendarPeriodCandidates(cursor, this.spec, lower, nominalEnd);
+      }
       for (const candidate of candidates) {
         if (pending.length && (!bufferUntil || Temporal.ZonedDateTime.compare(candidate, bufferUntil) > 0)) yield* drain();
         if (!subdailySlots) budget.spend();

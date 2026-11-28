@@ -91,3 +91,40 @@ test('equivalent unfiltered calendar frequency units retain the same transition 
     assert.deepEqual(values[2], values[0]);
   }
 });
+
+test('single-clock weekly COUNT resolves the Chicago spring gap and autumn fold before counting', () => {
+  const zone = 'America/Chicago';
+  for (const [start, hour, expected] of [
+    ['2026-03-01T02:30', 2, ['2026-03-01T02:30-06:00', '2026-03-08T03:30-05:00', '2026-03-15T02:30-05:00']],
+    ['2026-10-25T01:30', 1, ['2026-10-25T01:30-05:00', '2026-11-01T01:30-05:00', '2026-11-08T01:30-06:00']],
+    // An earlier nominal slot can resolve after DTSTART in the gap.
+    ['2026-03-08T03:15', 2, ['2026-03-08T03:30-05:00', '2026-03-15T02:30-05:00']],
+    // The first 01:30 is already past when DTSTART is in the second passage.
+    ['2026-11-01T01:15-06:00', 1, ['2026-11-08T01:30-06:00', '2026-11-15T01:30-06:00']],
+  ]) {
+    const dtstart = Temporal.ZonedDateTime.from(start + '[' + zone + ']');
+    const spec = { freq: 'WEEKLY', tzid: zone, dtstart, interval: 1, wkst: 6, count: expected.length,
+      byweekday: [{ weekday: 6 }], byhour: [hour], byminute: [30] };
+    const dates = expected.map(value => Temporal.ZonedDateTime.from(value + '[' + zone + ']'));
+    const source = new RuleSource(spec);
+    assert.deepEqual(stamps(source.iterate()), stamps(dates));
+    assert.deepEqual(source.all().map(value => value.toString()), dates.map(value => value.toString()));
+  }
+});
+
+test('weekly slots preserve week start, interval and fractions across skipped civil dates', () => {
+  const dtstart = Temporal.ZonedDateTime.from('2011-12-28T09:45:12.123456789[Pacific/Apia]');
+  const spec = { freq: 'WEEKLY', tzid: dtstart.timeZoneId, dtstart, interval: 2, wkst: 6, count: 8,
+    byweekday: [5, 6, 4, 4].map(weekday => ({ weekday })), byhour: [7], byminute: [30], bysecond: [0] };
+  const expected = reference(spec);
+  const source = new RuleSource(spec);
+  checkQueries(source, expected, dtstart);
+  assert.deepEqual(stamps(source.all()), stamps(expected));
+});
+
+test('weekly COUNT checks all selected days of a partial week at the Temporal limit', () => {
+  const dtstart = Temporal.ZonedDateTime.from('+275760-09-11T07:27:57[America/Chicago]');
+  const spec = { freq: 'WEEKLY', tzid: dtstart.timeZoneId, dtstart, interval: 1, wkst: 0, count: 1,
+    byweekday: [4, 6].map(weekday => ({ weekday })), byhour: [12] };
+  assert.throws(() => new RuleSource(spec).all(), RangeError);
+});

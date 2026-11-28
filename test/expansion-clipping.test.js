@@ -80,9 +80,12 @@ test('nominal month weekday and negative month-day selection matches independent
         if (date.getUTCMonth() === month - 1) days.push(date);
       }
       const start = `${year}-${String(month).padStart(2, '0')}-01T09:00:00[UTC]`;
+      const workdays = days.filter(date => date.getUTCDay() !== 0 && date.getUTCDay() !== 6);
+      const byweekday = [0, 1, 2, 3, 4].map(weekday => ({ weekday }));
       for (const [selectors, expected] of [
-        [{ byweekday: [0, 1, 2, 3, 4].map(weekday => ({ weekday })), bysetpos: [-1] },
-          [days.filter(date => date.getUTCDay() !== 0 && date.getUTCDay() !== 6).at(-1)]],
+        [{ byweekday, bysetpos: [-1] }, [workdays.at(-1)]],
+        [{ byweekday, bysetpos: [1] }, [workdays[0]]],
+        [{ byweekday, bysetpos: [1, -1] }, [workdays[0], workdays.at(-1)]],
         [{ byweekday: [{ weekday: 0, ordinal: -1 }] }, [days.filter(date => date.getUTCDay() === 1).at(-1)]],
         [{ bymonthday: [-2, -1] }, days.slice(-2)],
       ]) {

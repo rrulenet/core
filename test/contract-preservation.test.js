@@ -122,6 +122,26 @@ test('weekly slots preserve week start, interval and fractions across skipped ci
   assert.deepEqual(stamps(source.all()), stamps(expected));
 });
 
+test('weekly BYHOUR counts distinct resolved instants across the Chicago gap and fold', () => {
+  for (const [start, first] of [
+    ['2026-03-08T03:15:00.123456789', '2026-03-08T03:30:00.123456789-05:00'],
+    ['2026-11-01T00:15:00.123456789', '2026-11-01T01:30:00.123456789-05:00'],
+    ['2026-11-01T01:15:00.123456789-06:00', '2026-11-01T02:30:00.123456789-06:00'],
+  ]) {
+    const tzid = 'America/Chicago';
+    const dtstart = Temporal.ZonedDateTime.from(start + '[' + tzid + ']');
+    const spec = { freq: 'WEEKLY', tzid, dtstart, wkst: 5, interval: 2, count: 8,
+      byweekday: [0, 6, 0].map(weekday => ({ weekday })), byhour: [3, 1, 2, 3], byminute: [30], bysecond: [0] };
+    const expected = reference(spec);
+    assert.equal(expected[0].toString(), first + '[' + tzid + ']');
+    const source = new RuleSource(spec);
+    checkQueries(source, expected, dtstart);
+    assert.deepEqual(stamps(source.iterate()), stamps(expected));
+    assert.deepEqual(stamps(source.all()), stamps(expected));
+    checkQueries(source, expected, dtstart);
+  }
+});
+
 test('weekly COUNT checks all selected days of a partial week at the Temporal limit', () => {
   const dtstart = Temporal.ZonedDateTime.from('+275760-09-11T07:27:57[America/Chicago]');
   const spec = { freq: 'WEEKLY', tzid: dtstart.timeZoneId, dtstart, interval: 1, wkst: 0, count: 1,

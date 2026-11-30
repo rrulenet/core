@@ -1785,15 +1785,16 @@ function weeklySlotOffsets(spec: RuleSpec): number[] | undefined {
       byweekday.some(({ weekday, ordinal }) => ordinal !== undefined || !Number.isInteger(weekday) || weekday < 0 || weekday > 6) ||
       [spec.bymonth, spec.bymonthday, spec.byyearday, spec.byweekno, spec.bysetpos].some(list => list?.length)) return;
 
-  if ([spec.byhour, spec.byminute, spec.bysecond].some(list => list && list.length !== 1)) return;
-  const hour = spec.byhour?.[0] ?? dtstart.hour;
+  if ([spec.byminute, spec.bysecond].some(list => list && list.length !== 1)) return;
+  const hours = [...new Set(spec.byhour ?? [dtstart.hour])];
   const minute = spec.byminute?.[0] ?? dtstart.minute;
   const second = spec.bysecond?.[0] ?? dtstart.second;
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59 ||
+  if (!hours.length || hours.some(hour => !Number.isInteger(hour) || hour < 0 || hour > 23) ||
+      !Number.isInteger(minute) || minute < 0 || minute > 59 ||
       !Number.isInteger(second) || second < 0 || second > 59) return;
-  const clockShift = (hour - dtstart.hour) * 3600 + (minute - dtstart.minute) * 60 + second - dtstart.second;
-  const offsets = byweekday.map(({ weekday }) => (weekday - wkst + 7) % 7 * 86400 + clockShift);
-  return [...new Set(offsets)].sort((a, b) => a - b);
+  const clockShifts = hours.map(hour => (hour - dtstart.hour) * 3600 + (minute - dtstart.minute) * 60 + second - dtstart.second);
+  const days = new Set(byweekday.map(({ weekday }) => (weekday - wkst + 7) % 7));
+  return [...days].flatMap(day => clockShifts.map(shift => day * 86400 + shift)).sort((a, b) => a - b);
 }
 
 function *weeklySlotCandidates(

@@ -1,6 +1,6 @@
 {
   "name": "@rrulenet/core",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Shared recurrence engine for parsing, querying, timezone-aware expansion, set composition, and text rendering.",
   "license": "MIT",
   "type": "module",
@@ -65,10 +65,10 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "temporal-polyfill": "^1.0.8"
+    "temporal-polyfill": "^1.0.9"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "tsdown": "^0.23.7",
     "typescript": "6.0.3"
   },

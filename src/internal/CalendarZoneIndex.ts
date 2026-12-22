@@ -1,5 +1,4 @@
 import { Temporal } from 'temporal-polyfill';
-import type { RuleSpec } from './spec.ts';
 
 const DAY = 86_400_000_000_000n;
 const MAX = 8_640_000_000_000_000_000_000n;
@@ -16,20 +15,6 @@ type Gap = {
   full: boolean;
 };
 
-// A single selected month day or weekday stays well separated across months.
-// A fixed position in a repeating weekly pattern stays in the same seven-day
-// band relative to the chosen end of the month. No offset change can merge it.
-function separated(spec: RuleSpec, slots: number): boolean {
-  const singlePosition = spec.bysetpos?.length === 1;
-  if (singlePosition && spec.interval > 1) return true;
-  const weekdays = spec.byweekday;
-  if (spec.bymonthday?.length || !weekdays?.length) {
-    return (spec.bymonthday?.length ?? 1) === 1 && (slots === 1 || singlePosition);
-  }
-  if (weekdays.every(d => d.weekday === weekdays[0]!.weekday)) return slots === 1 || singlePosition;
-  return !!singlePosition && weekdays.every(d => !d.ordinal);
-}
-
 function lastIndex<T>(items: T[], include: (item: T) => boolean): number {
   let lo = 0, hi = items.length;
   while (lo < hi) {
@@ -41,29 +26,29 @@ function lastIndex<T>(items: T[], include: (item: T) => boolean): number {
 }
 
 /** Convert between nominal calendar ranks and distinct instants in a named zone. */
-export class MonthlyZoneIndex {
+export class CalendarZoneIndex {
   private next: Temporal.ZonedDateTime | null = null;
   private checkedRanks = 0;
   private readonly changes: Gap[] = [];
   private cached?: { gap: Gap; stamps: bigint[] };
 
   constructor(
-    private readonly spec: RuleSpec,
-    slots: number,
+    private readonly tzid: string,
+    separated: boolean,
     origin: bigint,
     private readonly rankAt: (stamp: bigint, limit?: number) => number,
     private readonly stampAt: (rank: number) => bigint,
   ) {
-    if (!separated(spec, slots)) {
-      // A skipped local date can move slots from the preceding month.
+    if (!separated) {
+      // A skipped local date can move slots from the preceding period.
       const start = Temporal.Instant.fromEpochNanoseconds(origin - 3n * DAY);
-      this.next = start.toZonedDateTimeISO(spec.tzid).getTimeZoneTransition('next');
+      this.next = start.toZonedDateTimeISO(tzid).getTimeZoneTransition('next');
     }
   }
 
   private resolve(rank: number): Temporal.ZonedDateTime {
     const wall = Temporal.Instant.fromEpochNanoseconds(this.stampAt(rank)).toZonedDateTimeISO('UTC');
-    return wall.toPlainDateTime().toZonedDateTime(this.spec.tzid, { disambiguation: 'compatible' });
+    return wall.toPlainDateTime().toZonedDateTime(this.tzid, { disambiguation: 'compatible' });
   }
 
   // Forward jumps map the skipped wall times and the following times onto
@@ -144,7 +129,7 @@ export class MonthlyZoneIndex {
     const gap = this.changes[lastIndex(this.changes, g => g.first <= rank)];
     const nominal = rank + (gap?.removed ?? 0);
     if (gap && !gap.full && nominal < gap.end) {
-      return Temporal.Instant.fromEpochNanoseconds(this.merge(gap)[rank - gap.first]!).toZonedDateTimeISO(this.spec.tzid);
+      return Temporal.Instant.fromEpochNanoseconds(this.merge(gap)[rank - gap.first]!).toZonedDateTimeISO(this.tzid);
     }
     return this.resolve(nominal);
   }

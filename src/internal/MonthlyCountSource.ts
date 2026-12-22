@@ -1,5 +1,5 @@
 import { Temporal } from 'temporal-polyfill';
-import { MonthlyZoneIndex } from './MonthlyZoneIndex.ts';
+import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
 import type { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 
@@ -17,6 +17,20 @@ const EMPTY: Layout = { days: [], size: 0 };
 function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
   return a;
+}
+
+// A single selected month day or weekday stays well separated across months.
+// A fixed position in a repeating weekly pattern stays in the same seven-day
+// band relative to the chosen end of the month. No offset change can merge it.
+function separated(spec: RuleSpec, slots: number): boolean {
+  const singlePosition = spec.bysetpos?.length === 1;
+  if (singlePosition && spec.interval > 1) return true;
+  const weekdays = spec.byweekday;
+  if (spec.bymonthday?.length || !weekdays?.length) {
+    return (spec.bymonthday?.length ?? 1) === 1 && (slots === 1 || singlePosition);
+  }
+  if (weekdays.every(d => d.weekday === weekdays[0]!.weekday)) return slots === 1 || singlePosition;
+  return !!singlePosition && weekdays.every(d => !d.ordinal);
 }
 
 // The number of selected slots is independent of the month in these cases.
@@ -56,7 +70,7 @@ export class MonthlyCountSource implements SourceQuery {
     return source.locate(0) ? source : null;
   }
 
-  private readonly zone?: MonthlyZoneIndex;
+  private readonly zone?: CalendarZoneIndex;
   private readonly origin: number;
   private readonly cycle: number;
   private readonly slots: number;
@@ -82,7 +96,7 @@ export class MonthlyCountSource implements SourceQuery {
     if (spec.tzid === 'UTC') {
       this.first = this.boundary(layout, this.origin, start.epochNanoseconds);
     } else {
-      this.zone = new MonthlyZoneIndex(spec, this.slots, this.monthStart(this.origin),
+      this.zone = new CalendarZoneIndex(spec.tzid, separated(spec, this.slots), this.monthStart(this.origin),
         (stamp, limit) => this.nominalRank(stamp, limit), rank => this.nominalStamp(rank));
       this.first = this.zone.rank(start.epochNanoseconds, Infinity);
     }

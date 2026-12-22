@@ -6,7 +6,7 @@ import { compareByInstant, dedupeByInstant, dedupeSortedByInstant } from './temp
 import { CandidateBudget, RecurrenceSearchLimitError } from './SearchLimitError.ts';
 import { ElapsedSource } from './ElapsedSource.ts';
 import { UtcCalendarCountSource } from './UtcCalendarCountSource.ts';
-import { UtcMonthlyCountSource } from './UtcMonthlyCountSource.ts';
+import { MonthlyCountSource } from './MonthlyCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
 const timePartsCache = new WeakMap<RuleSpec, { hours?: number[]; minutes?: number[]; seconds?: number[] }>();
@@ -1822,7 +1822,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly reachableClock: boolean;
   private readonly monthShift: -1 | 0 | 1;
   private readonly rankedCount: ElapsedSource | UtcCalendarCountSource | null;
-  private monthlyCount: UtcMonthlyCountSource | null | undefined;
+  private monthlyCount: MonthlyCountSource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
   private cache: Temporal.ZonedDateTime[] | null = null;
@@ -1849,9 +1849,9 @@ class CalendarRuleSource implements SourceQuery {
 
   // Defer layout construction until the first query. A fully materialized
   // monthly rule already has a binary-searchable array for bounded queries.
-  private get monthly(): UtcMonthlyCountSource | null {
+  private get monthly(): MonthlyCountSource | null {
     if (this.spec.freq !== 'MONTHLY' || this.spec.count === undefined) return null;
-    if (this.monthlyCount === undefined) this.monthlyCount = UtcMonthlyCountSource.from(this.spec, calendarPeriodDates);
+    if (this.monthlyCount === undefined) this.monthlyCount = MonthlyCountSource.from(this.spec, calendarPeriodDates);
     return this.monthlyCount;
   }
 

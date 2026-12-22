@@ -73,12 +73,16 @@ root and `/engine`), with code `RECURRENCE_SEARCH_LIMIT`. Do not interpret that
 error as proof that a schedule has no further occurrences. Dedicated RSCALE
 month/year expansion retains its separately bounded search implementation.
 
-For ISO monthly rules in UTC with a positive `COUNT`, the engine can seek
-directly to an occurrence without spending the query budget on earlier
-matches. When the number of matches varies by month, it indexes month counts
-as needed over at most one 400-year Gregorian cycle. The budget still applies
-to every result returned. Named zones, RSCALE, SKIP, week numbers, year days,
-Easter offsets and unreachable selectors use the general search.
+For ISO monthly rules with a positive `COUNT` in UTC or a named time zone,
+the engine can seek directly to an occurrence without spending the query
+budget on earlier matches. When the number of matches varies by month, it
+indexes nominal month counts over at most one 400-year Gregorian cycle.
+For local times that may coincide after a forward clock change, it also
+checks zone transitions as needed and counts each resolved instant once.
+The first lookup can therefore depend on the number of intervening
+transitions. The budget still applies to every result returned. RSCALE,
+SKIP, week numbers, year days, Easter offsets and unreachable selectors
+use the general search.
 
 Directional set queries search relative to their boundary instead of using the
 finite `all()` preview. Streaming filters and directional set searches also

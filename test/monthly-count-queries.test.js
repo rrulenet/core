@@ -126,8 +126,91 @@ test('monthly COUNT preserves range errors at the final partial Temporal month',
   assert.throws(() => sparse.all(), RangeError);
 });
 
-test('named zones and Gregorian SKIP keep their calendar expansion with COUNT', () => {
+test('named zones and Gregorian SKIP agree with ordinary calendar expansion', () => {
   const dtstart = Temporal.ZonedDateTime.from('2025-01-09T02:30[America/Chicago]');
   check({ ...base, dtstart, tzid: 'America/Chicago', count: 4 });
   check({ ...base, rscale: 'GREGORIAN', skip: 'FORWARD', bymonthday: [1, 31], count: 7 });
+});
+
+function local(start, options) {
+  const dtstart = Temporal.ZonedDateTime.from(start);
+  return { ...base, dtstart, tzid: dtstart.timeZoneId, ...options };
+}
+
+test('named monthly COUNT seeks distant ranks in either direction without replaying prior months', () => {
+  for (const zone of ['America/Chicago', 'Europe/Paris', 'Asia/Kathmandu', 'Australia/Lord_Howe']) {
+    const spec = local('2025-01-01T09:00:00.123456789[' + zone + ']', {
+      byweekday: weekdays(0, 1, 2, 3, 4), bysetpos: [-1], count: 8701,
+    });
+    const source = new RuleSource(spec);
+    let last = spec.dtstart.add({ years: 725 }).with({ day: 31 });
+    while (last.dayOfWeek > 5) last = last.subtract({ days: 1 });
+    const target = last.toInstant();
+    const later = target.add({ hours: 24 * 50 });
+    assert.equal(source.after(target, true, new CandidateBudget(1)).toString(), last.toString());
+    assert.equal(source.after(target, false, new CandidateBudget(1)), null);
+    assert.equal(source.before(later, true, new CandidateBudget(1)).toString(), last.toString());
+    assert.equal(source.occursAt(target, new CandidateBudget(1)), true);
+    assert.deepEqual(stamps(source.between(target, later, true, new CandidateBudget(1))), [stamp(last)]);
+    assert.deepEqual(stamps(source.iterateWindow({ after: target, inc: true }, new CandidateBudget(1))), [stamp(last)]);
+  }
+});
+
+test('named monthly ranks preserve clock gaps, overlaps, skipped dates and partial first months', () => {
+  const clocks = { byhour: [2, 3], byminute: [0, 15, 30, 45], count: 12 };
+  for (const spec of [
+    local('2026-03-29T03:15:00.123456789[Europe/Paris]', { ...clocks, bymonthday: [29] }),
+    local('2026-10-25T02:15:00.123456789+01:00[Europe/Paris]', { ...clocks, bymonthday: [25] }),
+    local('2026-10-04T02:35:00.123456789[Australia/Lord_Howe]', { ...clocks, byminute: [0, 15, 30, 40] }),
+    local('2011-12-01T09:00:00.000000001[Pacific/Apia]', { bymonthday: [29, 30, 31] }),
+    local('1994-12-01T09:00[Pacific/Kiritimati]', { bymonthday: [1, -1], bysetpos: [1, -1] }),
+    local('2026-02-01T03:00[America/Chicago]', { ...clocks, byweekday: weekdays(6), bysetpos: [9, 12, 14, -1] }),
+    local('2025-01-31T23:59:59.999999999[Asia/Kathmandu]', { bymonthday: [31], interval: 5 }),
+    local('2026-03-29T03:10[Europe/Paris]', { byweekday: weekdays(6), bysetpos: [-1], byhour: [1, 2], byminute: [30] }),
+  ]) check(spec);
+});
+
+test('monthly COUNT merges shifted slots before clipping and counts each instant once', () => {
+  // 02:00 and 02:30 shift to 03:00 and 03:30. Both coincide with regular slots.
+  const source = new RuleSource(local('2026-03-08T03:15[America/Chicago]', {
+    bymonthday: [8], byhour: [2, 3], byminute: [0, 30], count: 3,
+  }));
+  const expected = ['2026-03-08T08:30Z', '2026-04-08T07:00Z', '2026-04-08T07:30Z'].map(v => Temporal.Instant.from(v));
+  assert.equal(stamp(source.before(expected[2], true, new CandidateBudget(1))), stamp(expected[2]));
+  assert.equal(source.after(expected[2], false, new CandidateBudget(1)), null);
+  assert.deepEqual(stamps(source.all(new CandidateBudget(3))), stamps(expected));
+  assert.throws(() => source.all(new CandidateBudget(2)), { code: 'RECURRENCE_SEARCH_LIMIT' });
+});
+
+test('dense monthly queries account for successive DST changes and reuse earlier ranks out of order', () => {
+  // Each year the second Sunday of March contributes just one instant.
+  // The other eleven months each contribute two.
+  const spec = local('2025-01-01T00:00[America/Chicago]', {
+    byweekday: [{ weekday: 6, ordinal: 2 }], byhour: [2, 3], byminute: [30], count: 23 * 10,
+  });
+  const source = new RuleSource(spec);
+  const expected = reference(spec);
+  for (const i of [229, 4, 119, 27, 0, 228]) {
+    const bound = instant(expected[i]);
+    assert.equal(stamp(source.after(bound, true, new CandidateBudget(1))), expected[i]);
+    assert.equal(stamp(source.before(bound, false, new CandidateBudget(1))), expected[i - 1] ?? null);
+    assert.equal(stamp(source.after(bound, false, new CandidateBudget(1))), expected[i + 1] ?? null);
+  }
+  assert.deepEqual(stamps(source.iterate()), expected);
+  assert.deepEqual(stamps(source.all()), expected);
+});
+
+test('second grids skip entire duplicate hours without exhausting a one-result budget', () => {
+  const range = length => Array.from({ length }, (_, i) => i);
+  const source = new RuleSource(local('2025-01-01T00:00:00.123456789[America/Chicago]', {
+    count: 1_000_000_000, byweekday: [{ weekday: 6, ordinal: 2 }],
+    byhour: range(24), byminute: range(60), bysecond: range(60),
+  }));
+  const point = Temporal.Instant.from('2050-03-13T08:00:00.123456789Z');
+  const previous = point.subtract({ seconds: 1 });
+  const next = point.add({ seconds: 1 });
+  assert.equal(stamp(source.after(point, true, new CandidateBudget(1))), stamp(point));
+  assert.equal(stamp(source.after(point, false, new CandidateBudget(1))), stamp(next));
+  assert.equal(stamp(source.before(point, false, new CandidateBudget(1))), stamp(previous));
+  assert.deepEqual(stamps(source.between(previous, next, false, new CandidateBudget(1))), [stamp(point)]);
 });

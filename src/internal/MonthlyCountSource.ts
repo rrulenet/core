@@ -1,4 +1,5 @@
 import { Temporal } from 'temporal-polyfill';
+import { MonthlyZoneIndex } from './MonthlyZoneIndex.ts';
 import type { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 
@@ -32,12 +33,13 @@ function constantSize(spec: RuleSpec): boolean {
     weekdays.every(day => !day.ordinal);
 }
 
-/** Direct UTC month queries. Only counts, day numbers and clock selectors are retained. */
-export class UtcMonthlyCountSource implements SourceQuery {
-  static from(spec: RuleSpec, dates: MonthDates): UtcMonthlyCountSource | null {
+/** Rank nominal monthly slots first, then account for timezone resolution. */
+export class MonthlyCountSource implements SourceQuery {
+  static from(spec: RuleSpec, dates: MonthDates): MonthlyCountSource | null {
     if (spec.freq !== 'MONTHLY' || spec.count === undefined || !Number.isSafeInteger(spec.count) || spec.count <= 0 ||
-        spec.tzid !== 'UTC' || spec.dtstart.timeZoneId !== 'UTC' || spec.dtstart.calendarId !== 'iso8601' ||
-        spec.dtstart.year >= 275760 || !Number.isSafeInteger(spec.interval) || spec.interval < 1 || spec.until || spec.rscale || spec.skip ||
+        spec.tzid !== spec.dtstart.timeZoneId || spec.dtstart.calendarId !== 'iso8601' ||
+        spec.dtstart.year >= 275760 || (spec.tzid !== 'UTC' && spec.dtstart.year <= -271821) ||
+        !Number.isSafeInteger(spec.interval) || spec.interval < 1 || spec.until || spec.rscale || spec.skip ||
         spec.byeaster !== undefined || spec.byyearday?.length || spec.byweekno?.length ||
         spec.byweekday?.some(d => !Number.isInteger(d.weekday) || d.weekday < 0 || d.weekday > 6 ||
           (d.ordinal !== undefined && !Number.isInteger(d.ordinal))) ||
@@ -49,11 +51,12 @@ export class UtcMonthlyCountSource implements SourceQuery {
       .map(values => [...new Set(values)].sort((a, b) => a - b));
     if (clock.some((list, i) => !list.length ||
       list.some(n => !Number.isInteger(n) || n < 0 || n >= (i === 0 ? 24 : 60)))) return null;
-    const source = new UtcMonthlyCountSource(spec, dates, clock[0]!, clock[1]!, clock[2]!);
+    const source = new MonthlyCountSource(spec, dates, clock[0]!, clock[1]!, clock[2]!);
     // Keep the general search-limit contract for unreachable selectors.
     return source.locate(0) ? source : null;
   }
 
+  private readonly zone?: MonthlyZoneIndex;
   private readonly origin: number;
   private readonly cycle: number;
   private readonly slots: number;
@@ -76,7 +79,13 @@ export class UtcMonthlyCountSource implements SourceQuery {
     const layout = this.layout(0);
     if (constantSize(spec)) this.fixed = layout.size;
     // Rank BYSETPOS over the complete first month before excluding early slots.
-    this.first = this.boundary(layout, this.origin, start.epochNanoseconds);
+    if (spec.tzid === 'UTC') {
+      this.first = this.boundary(layout, this.origin, start.epochNanoseconds);
+    } else {
+      this.zone = new MonthlyZoneIndex(spec, this.slots, this.monthStart(this.origin),
+        (stamp, limit) => this.nominalRank(stamp, limit), rank => this.nominalStamp(rank));
+      this.first = this.zone.rank(start.epochNanoseconds, Infinity);
+    }
     this.end = this.first + spec.count!;
   }
 
@@ -146,11 +155,11 @@ export class UtcMonthlyCountSource implements SourceQuery {
     }
   }
 
-  private preceding(period: number): number {
+  private preceding(period: number, limit: number): number {
     if (this.fixed !== undefined) return period * this.fixed;
-    this.extend(period, this.end - 1);
+    this.extend(period, limit - 1);
     if (period < this.prefix.length) return this.prefix[period]!;
-    if (this.prefix.length <= this.cycle) return this.end;
+    if (this.prefix.length <= this.cycle) return limit;
     return Math.floor(period / this.cycle) * this.prefix[this.cycle]! + this.prefix[period % this.cycle]!;
   }
 
@@ -158,15 +167,21 @@ export class UtcMonthlyCountSource implements SourceQuery {
   private rank(bound: Temporal.Instant, strict: boolean): number {
     const stamp = bound.epochNanoseconds + (strict ? 1n : 0n);
     if (stamp <= this.spec.dtstart.epochNanoseconds) return this.first;
-    const date = new Date(bound.epochMilliseconds);
+    if (this.zone) return Math.min(this.zone.rank(stamp, this.end), this.end);
+    return this.nominalRank(stamp, this.end, bound.epochMilliseconds);
+  }
+
+  private nominalRank(stamp: bigint, limit = Infinity, ms = Temporal.Instant.fromEpochNanoseconds(stamp).epochMilliseconds): number {
+    const date = new Date(ms);
     const month = date.getUTCFullYear() * 12 + date.getUTCMonth();
     const delta = month - this.origin;
+    if (delta < 0) return 0;
     const period = Math.ceil(delta / this.spec.interval);
-    let rank = this.preceding(period);
-    if (rank < this.end && delta % this.spec.interval === 0) {
+    let rank = this.preceding(period, limit);
+    if (rank < limit && delta % this.spec.interval === 0) {
       rank += this.boundary(this.layout(period), month, stamp);
     }
-    return Math.min(rank, this.end);
+    return Math.min(rank, limit);
   }
 
   private locate(rank: number): { period: number; index: number } | null {
@@ -188,7 +203,21 @@ export class UtcMonthlyCountSource implements SourceQuery {
     return { period: cycles * this.cycle + lo, index: within - this.prefix[lo]! };
   }
 
+  private nominalStamp(rank: number): bigint {
+    const { period, index } = this.locate(rank)!;
+    const month = this.origin + period * this.spec.interval;
+    if (month > LAST_MONTH) throw new RangeError('Monthly occurrence is outside the Temporal range');
+    return this.monthStart(month) + BigInt(this.offset(this.layout(period), index)) * SECOND;
+  }
+
   private *range(start: number, end: number, budget?: CandidateBudget): Generator<Temporal.ZonedDateTime> {
+    if (this.zone) {
+      for (let rank = start; rank < end; rank++) {
+        budget?.spend();
+        yield this.zone.at(rank);
+      }
+      return;
+    }
     for (let rank = start; rank < end;) {
       const location = this.locate(rank);
       if (!location) return;

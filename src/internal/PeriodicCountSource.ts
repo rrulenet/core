@@ -1,6 +1,6 @@
 import { Temporal } from 'temporal-polyfill';
 import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
-import { DailyMonthIndex } from './DailyMonthIndex.ts';
+import { DailyMonthIndex, type DailyMonthFilter } from './DailyMonthIndex.ts';
 import { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 
@@ -14,19 +14,27 @@ export class PeriodicCountSource implements SourceQuery {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
     if (spec.freq !== 'WEEKLY' && spec.freq !== 'DAILY') return null;
-    let months: number[] | undefined;
-    if (spec.bymonth?.length) {
-      if (spec.freq !== 'DAILY' || !spec.bymonth.every((m): m is number =>
-        typeof m === 'number' && Number.isInteger(m) && m >= 1 && m <= 12)) return null;
-      months = [...new Set(spec.bymonth)].sort((a, b) => a - b);
+    let filter: DailyMonthFilter | undefined;
+    if (spec.bymonth?.length || spec.bymonthday?.length) {
+      if (spec.freq !== 'DAILY') return null;
+      filter = {};
+      if (spec.bymonth?.length) {
+        if (!spec.bymonth.every((m): m is number =>
+          typeof m === 'number' && Number.isInteger(m) && m >= 1 && m <= 12)) return null;
+        filter.months = [...new Set(spec.bymonth)].sort((a, b) => a - b);
+      }
+      if (spec.bymonthday?.length) {
+        if (spec.bymonthday.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 31)) return null;
+        filter.monthDays = [...new Set(spec.bymonthday)];
+      }
     }
     // Keep the calendar engine's range checks for incomplete boundary periods.
-    if ((zoned || months) && (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
-    if (!zoned && !months && spec.bysetpos?.length) return null;
+    if ((zoned || filter) && (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
+    if (!zoned && !filter && spec.bysetpos?.length) return null;
     if (dtstart.timeZoneId !== spec.tzid || dtstart.calendarId !== 'iso8601' ||
         !Number.isSafeInteger(interval) || interval < 1 || !Number.isSafeInteger(count) || count! < 0 ||
         spec.until || spec.rscale || spec.byeaster !== undefined ||
-        [spec.bymonthday, spec.byyearday, spec.byweekno].some(values => values?.length)) return null;
+        spec.byyearday?.length || spec.byweekno?.length) return null;
 
     const [hours, minutes, seconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
       .map(values => [...new Set(values)].sort((a, b) => a - b)) as [number[], number[], number[]];
@@ -69,7 +77,7 @@ export class PeriodicCountSource implements SourceQuery {
         .filter(index => !weekdays?.length || weekdays.includes((startWeekday + index * (interval % 7)) % 7))
         .map(index => BigInt(index) * step);
       if (!days.length) return null;
-      if (zoned || months) {
+      if (zoned || filter) {
         // General expansion advances the cursor at DTSTART's clock before
         // yielding the final slot of a day. Keep that lookahead in range.
         const lastPeriod = (MAX_INSTANT - wall) / step;
@@ -90,7 +98,7 @@ export class PeriodicCountSource implements SourceQuery {
       if (!selected.length) return null;
       positions = weekly ? selected : days.flatMap((_, day) => selected.map(rank => day * slots + rank));
     }
-    const calendar = zoned || months ? { tzid: spec.tzid, nominalEnd, weekly, months } : undefined;
+    const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, weekly, filter } : undefined;
     const source = new PeriodicCountSource(origin, cycle, days, hours, minutes, seconds, start, BigInt(count!), positions, calendar);
     return source.months && !source.months.reachable ? null : source;
   }
@@ -113,7 +121,7 @@ export class PeriodicCountSource implements SourceQuery {
     start: bigint,
     count: bigint,
     private readonly positions?: number[],
-    calendar?: { tzid: string; nominalEnd: bigint; weekly: boolean; months?: number[] },
+    calendar?: { tzid: string; nominalEnd: bigint; weekly: boolean; filter?: DailyMonthFilter },
   ) {
     this.slots = hours.length * minutes.length * seconds.length;
     // With one clock time the per-day offsets are already the entire
@@ -131,12 +139,15 @@ export class PeriodicCountSource implements SourceQuery {
         // If BYDAY excludes that day, all preceding days remain eligible.
         limit = Math.max(limit, Number(this.nominalRank(calendar.nominalEnd + DAY)) - 1);
       }
-      if (calendar.months) {
-        this.months = new DailyMonthIndex(calendar.months, origin, cycle, this.cycleSize,
+      if (calendar.filter) {
+        this.months = new DailyMonthIndex(calendar.filter, origin, cycle, this.cycleSize,
           stamp => this.nominalRank(stamp), rank => this.stampAt(rank), limit);
       }
       if (calendar.tzid !== 'UTC') {
-        this.zone = new CalendarZoneIndex(calendar.tzid, this.separated(), origin,
+        // A single month-day selector with one clock slot cannot collide
+        // across months, even when a time zone skips a whole date.
+        const oncePerMonth = calendar.filter?.monthDays?.length === 1 && this.cycleSize === BigInt(days.length);
+        this.zone = new CalendarZoneIndex(calendar.tzid, oncePerMonth || this.separated(), origin,
           (stamp, cap) => this.months ? this.months.rank(stamp, cap) : Number(this.nominalRank(stamp)),
           rank => {
             if (this.months) return this.months.stamp(rank);

@@ -8,17 +8,21 @@ function gcd(a: number, b: number): number {
 }
 
 type Span = { start: number; end: number; total: number };
+type DayRange = { from: number; to: number };
+export type DailyMonthFilter = { months?: number[]; monthDays?: number[] };
 
-/** Select whole months from a daily grid without restarting its interval or weekday phase. */
+/** Filter a daily grid without restarting its interval or weekday phase. */
 export class DailyMonthIndex {
   private readonly spans: Span[] = [];
+  private readonly ranges: DayRange[][] = [];
   private readonly period: number;
   private readonly originDay: number;
+  private readonly dailySlots: number;
   private next = 0;
   private size = 0;
 
   constructor(
-    private readonly months: number[],
+    private readonly filter: DailyMonthFilter,
     private readonly origin: bigint,
     cycle: bigint,
     cycleSize: bigint,
@@ -30,6 +34,7 @@ export class DailyMonthIndex {
     // Even a per-second grid needs at most 146097 * 86400 slots per period.
     const days = Number(cycle / DAY % BigInt(GREGORIAN_DAYS));
     this.period = Number(cycleSize) * (GREGORIAN_DAYS / gcd(days, GREGORIAN_DAYS));
+    this.dailySlots = cycle === DAY ? Number(cycleSize) : 0;
     // The grid origin includes DTSTART's fractional second. Floor before 1970 too.
     this.originDay = Number(origin / DAY) - (origin % DAY < 0n ? 1 : 0);
   }
@@ -39,9 +44,37 @@ export class DailyMonthIndex {
     return this.size > 0;
   }
 
-  // Store one range of raw slot ranks per nonempty selected month. Jump over
-  // excluded months and stop as soon as either requested boundary is known.
+  // Resolve negative days separately for each possible month length. Adjacent
+  // dates share a half-open range, and overlapping selectors count only once.
+  private dayRanges(length: number, monthDays: number[]): DayRange[] {
+    const cached = this.ranges[length];
+    if (cached) return cached;
+    const days = new Set(monthDays.map(d => d > 0 ? d - 1 : length + d));
+    const ranges: DayRange[] = [];
+    for (let day = 0; day < length; day++) {
+      if (!days.has(day)) continue;
+      const last = ranges.at(-1);
+      if (last?.to === day) last.to++;
+      else ranges.push({ from: day, to: day + 1 });
+    }
+    return this.ranges[length] = ranges;
+  }
+
+  private append(start: number, end: number): void {
+    if (start >= end) return;
+    this.size += end - start;
+    this.spans.push({ start, end, total: this.size });
+  }
+
+  // Intersect a calendar boundary with the original INTERVAL and BYDAY grid.
+  private boundary(day: bigint, distance: number): number {
+    if (this.dailySlots) return (Number(day) + distance) * this.dailySlots;
+    return Number(this.gridRank(this.origin + (day + BigInt(distance)) * DAY));
+  }
+
+  // Jump over excluded months and store only nonempty ranges of grid ranks.
   private extend(raw: number, limit: number): void {
+    const { months, monthDays } = this.filter;
     while (this.next < raw && this.next < this.period && this.size < limit) {
       const start = this.next;
       const day = (this.gridStamp(BigInt(start)) - this.origin) / DAY;
@@ -49,14 +82,25 @@ export class DailyMonthIndex {
       const phase = (this.originDay + Number(day % BigInt(GREGORIAN_DAYS))) % GREGORIAN_DAYS + GREGORIAN_DAYS;
       const date = new Date(phase * DAY_MS);
       const month = date.getUTCMonth() + 1;
-      const keep = this.months.includes(month);
-      const nextMonth = keep ? month + 1 : this.months.find(m => m > month) ?? this.months[0]! + 12;
+      const keep = !months || months.includes(month);
+      const nextMonth = keep ? month + 1 : months.find(m => m > month) ?? months[0]! + 12;
       const distance = Date.UTC(date.getUTCFullYear(), nextMonth - 1, 1) / DAY_MS - phase;
-      const end = this.gridRank(this.origin + (day + BigInt(distance)) * DAY);
-      this.next = Math.min(Number(end), this.period);
-      if (keep) {
-        this.size += this.next - start;
-        this.spans.push({ start, end: this.next, total: this.size });
+      this.next = Math.min(this.boundary(day, distance), this.period);
+      if (!keep) continue;
+      if (!monthDays) {
+        this.append(start, this.next);
+        continue;
+      }
+      const offset = date.getUTCDate() - 1;
+      const length = offset + distance;
+      // The first reachable date can be mid-month. The last month may
+      // also straddle the grid's repeat boundary, so clip both ends.
+      for (const { from, to } of this.dayRanges(length, monthDays)) {
+        if (to <= offset) continue;
+        const first = from <= offset ? start : this.boundary(day, from - offset);
+        if (first >= this.next) break;
+        const end = to === length ? this.next : Math.min(this.boundary(day, to - offset), this.next);
+        this.append(first, end);
       }
     }
   }

@@ -121,7 +121,7 @@ test('a dense daily second grid enforces materialization and streaming budgets a
   assert.throws(() => iter.next(), { code: 'RECURRENCE_SEARCH_LIMIT' });
 });
 
-test('daily date filters, impossible weekday phases and out-of-range positions retain general search', () => {
+test('daily date filters match traversal and unreachable weekdays or positions retain general search', () => {
   const start = '2025-01-06T09:00[Europe/Paris]';
   const filtered = daily(start, { bymonth: [3], bymonthday: [1, 2], count: 4 });
   assert.deepEqual(stamps(new RuleSource(filtered).all()), stamps(reference(filtered)));

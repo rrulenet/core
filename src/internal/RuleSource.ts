@@ -1809,7 +1809,7 @@ class CalendarRuleSource implements SourceQuery {
       ![spec.byhour, spec.byminute, spec.bysecond, spec.bymonth, spec.bymonthday, spec.byyearday,
         spec.byweekno, spec.byweekday, spec.bysetpos].some(values => values?.length)
       ? new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${seconds * spec.interval}S`, count: spec.count, tzid: spec.tzid })
-      : spec.tzid === 'UTC' ? PeriodicCountSource.from(spec) : null;
+      : spec.tzid === 'UTC' && !spec.bymonth?.length ? PeriodicCountSource.from(spec) : null;
   }
 
   // Construct the calendar index on first use. Once all() has populated
@@ -1819,7 +1819,8 @@ class CalendarRuleSource implements SourceQuery {
     const spec = this.spec;
     if (spec.count === undefined) return this.calendarIndex = null;
     if (spec.freq === 'MONTHLY') return this.calendarIndex = MonthlyCountSource.from(spec, calendarPeriodDates);
-    if ((spec.freq === 'DAILY' || spec.freq === 'WEEKLY') && spec.tzid !== 'UTC') {
+    if ((spec.freq === 'DAILY' && (spec.tzid !== 'UTC' || spec.bymonth?.length)) ||
+        (spec.freq === 'WEEKLY' && spec.tzid !== 'UTC')) {
       return this.calendarIndex = PeriodicCountSource.from(spec);
     }
     return this.calendarIndex = null;

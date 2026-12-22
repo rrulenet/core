@@ -77,12 +77,16 @@ For ISO daily, weekly and monthly rules with a positive `COUNT` in UTC or
 a named time zone, the engine can seek directly to an occurrence without
 spending the query budget on earlier matches. Daily rules apply `INTERVAL`
 from the local start date, then filter the reachable weekdays with `BYDAY`.
-Weekly rules use `WKST` and `INTERVAL` to locate the week. In named zones,
-`BYSETPOS` selects from each full local day or week before the engine clips
-the first period at `DTSTART`. Daily and weekly rules with month or
-month-day filters use the general search.
+With `BYMONTH`, the daily index keeps ranges of matching slots by local
+month. Skipping a month preserves the original interval and weekday phase.
+The index grows on demand until the requested boundary, the count limit
+or the first repeat of the grid in the Gregorian calendar. Weekly rules use
+`WKST` and `INTERVAL` to locate the week. `BYSETPOS` selects from each full
+local day or week before the engine clips the first period at `DTSTART`.
+Weekly rules with `BYMONTH` and daily or weekly rules with `BYMONTHDAY`
+use the general search.
 
-When the number of matches varies by month, the engine indexes nominal
+For monthly rules whose number of matches varies, the engine indexes nominal
 month counts over at most one 400-year Gregorian cycle. For local times
 that may coincide after a forward clock change, it also
 checks zone transitions as needed and counts each resolved instant once.

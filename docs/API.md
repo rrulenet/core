@@ -73,13 +73,14 @@ root and `/engine`), with code `RECURRENCE_SEARCH_LIMIT`. Do not interpret that
 error as proof that a schedule has no further occurrences. Dedicated RSCALE
 month/year expansion retains its separately bounded search implementation.
 
-For ISO weekly and monthly rules with a positive `COUNT` in UTC or a named
-time zone, the engine can seek directly to an occurrence without spending
-the query budget on earlier matches. Weekly rules with a repeating set of
-weekdays and clock times use `WKST` and `INTERVAL` to locate the week. In
-named zones, `BYSETPOS` selects from the full local week before the engine
-clips the first week at `DTSTART`. Weekly rules with month or month-day
-filters use the general search.
+For ISO daily, weekly and monthly rules with a positive `COUNT` in UTC or
+a named time zone, the engine can seek directly to an occurrence without
+spending the query budget on earlier matches. Daily rules apply `INTERVAL`
+from the local start date, then filter the reachable weekdays with `BYDAY`.
+Weekly rules use `WKST` and `INTERVAL` to locate the week. In named zones,
+`BYSETPOS` selects from each full local day or week before the engine clips
+the first period at `DTSTART`. Daily and weekly rules with month or
+month-day filters use the general search.
 
 When the number of matches varies by month, the engine indexes nominal
 month counts over at most one 400-year Gregorian cycle. For local times

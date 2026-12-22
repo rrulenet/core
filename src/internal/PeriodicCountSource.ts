@@ -7,13 +7,13 @@ const SECOND = 1_000_000_000n;
 const DAY = 86_400n * SECOND;
 const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
 
-/** Rank weekly and UTC daily COUNT rules over a repeating grid of nominal slots. */
+/** Rank weekly and daily COUNT rules over a repeating grid of nominal slots. */
 export class PeriodicCountSource implements SourceQuery {
   static from(spec: RuleSpec): PeriodicCountSource | null {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
-    if (spec.freq !== 'WEEKLY' && (zoned || spec.freq !== 'DAILY')) return null;
-    // Keep the calendar engine's range checks for incomplete boundary weeks.
+    if (spec.freq !== 'WEEKLY' && spec.freq !== 'DAILY') return null;
+    // Keep the calendar engine's range checks for incomplete boundary periods.
     if (zoned && (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
     if (!zoned && spec.bysetpos?.length) return null;
     if (dtstart.timeZoneId !== spec.tzid || dtstart.calendarId !== 'iso8601' ||
@@ -36,33 +36,55 @@ export class PeriodicCountSource implements SourceQuery {
     const startOfDay = wall - BigInt(dtstart.hour * 3600 + dtstart.minute * 60 + dtstart.second) * SECOND;
     const step = BigInt(interval) * DAY;
 
-    if (spec.freq === 'WEEKLY') {
+    const weekly = spec.freq === 'WEEKLY';
+    let origin = startOfDay;
+    let cycle: bigint;
+    let days: bigint[];
+    let nominalEnd = MAX_INSTANT;
+    if (weekly) {
       if (!Number.isInteger(spec.wkst) || spec.wkst < 0 || spec.wkst > 6) return null;
-      const startOffset = (startWeekday - spec.wkst + 7) % 7;
-      const days = [...new Set(weekdays?.length ? weekdays : [startWeekday])]
+      const offset = BigInt((startWeekday - spec.wkst + 7) % 7) * DAY;
+      origin -= offset;
+      cycle = 7n * step;
+      days = [...new Set(weekdays?.length ? weekdays : [startWeekday])]
         .map(day => (day - spec.wkst + 7) % 7).sort((a, b) => a - b).map(day => BigInt(day) * DAY);
-      // Positions belong to the complete week, before clipping DTSTART
-      // or resolving any local times that coincide after a forward jump.
-      let positions: number[] | undefined;
-      if (spec.bysetpos?.length) {
-        if (spec.bysetpos.some(pos => !Number.isSafeInteger(pos) || !pos)) return null;
-        const size = days.length * hours.length * minutes.length * seconds.length;
-        positions = [...new Set(spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
-          .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
-        if (!positions.length) return null;
+      if (zoned) {
+        // Expansion checks every selected weekday before applying COUNT.
+        const lastWeekday = wall - offset + days.at(-1)!;
+        nominalEnd = origin + ((MAX_INSTANT - lastWeekday) / cycle + 1n) * cycle;
       }
-      const offset = BigInt(startOffset) * DAY;
-      const zone = zoned ? { tzid: spec.tzid, lastWeekday: wall - offset + days.at(-1)! } : undefined;
-      return new PeriodicCountSource(startOfDay - offset, 7n * step,
-        days, hours, minutes, seconds, start, BigInt(count!), positions, zone);
+    } else {
+      // An interval divisible by seven always reaches the same weekday.
+      // Every other interval visits all seven weekdays before repeating.
+      const length = !weekdays?.length || interval % 7 === 0 ? 1 : 7;
+      cycle = step * BigInt(length);
+      days = Array.from({ length }, (_, index) => index)
+        .filter(index => !weekdays?.length || weekdays.includes((startWeekday + index * (interval % 7)) % 7))
+        .map(index => BigInt(index) * step);
+      if (!days.length) return null;
+      if (zoned) {
+        // General expansion advances the cursor at DTSTART's clock before
+        // yielding the final slot of a day. Keep that lookahead in range.
+        const lastPeriod = (MAX_INSTANT - wall) / step;
+        if (!lastPeriod) return null;
+        nominalEnd = startOfDay + lastPeriod * step;
+      }
     }
 
-    const length = !weekdays?.length || interval % 7 === 0 ? 1 : 7;
-    const days = Array.from({ length }, (_, index) => index)
-      .filter(index => !weekdays?.length || weekdays.includes((startWeekday + index * (interval % 7)) % 7))
-      .map(index => BigInt(index) * step);
-    // A change to reachability should be made in the general engine as well.
-    return days.length ? new PeriodicCountSource(startOfDay, step * BigInt(length), days, hours, minutes, seconds, start, BigInt(count!)) : null;
+    // BYSETPOS ranks a complete frequency period before DTSTART clipping
+    // and zone resolution. A daily repeat cycle can contain several periods.
+    let positions: number[] | undefined;
+    if (spec.bysetpos?.length) {
+      if (spec.bysetpos.some(pos => !Number.isSafeInteger(pos) || !pos)) return null;
+      const slots = hours.length * minutes.length * seconds.length;
+      const size = weekly ? days.length * slots : slots;
+      const selected = [...new Set(spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
+        .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
+      if (!selected.length) return null;
+      positions = weekly ? selected : days.flatMap((_, day) => selected.map(rank => day * slots + rank));
+    }
+    const zone = zoned ? { tzid: spec.tzid, nominalEnd, weekly } : undefined;
+    return new PeriodicCountSource(origin, cycle, days, hours, minutes, seconds, start, BigInt(count!), positions, zone);
   }
 
   private readonly zone?: CalendarZoneIndex;
@@ -82,20 +104,27 @@ export class PeriodicCountSource implements SourceQuery {
     start: bigint,
     count: bigint,
     private readonly positions?: number[],
-    zone?: { tzid: string; lastWeekday: bigint },
+    zone?: { tzid: string; nominalEnd: bigint; weekly: boolean },
   ) {
     this.slots = hours.length * minutes.length * seconds.length;
+    // With one clock time the per-day offsets are already the entire
+    // pattern. Fold that time into each offset once for repeated lookups.
+    if (this.slots === 1) {
+      const time = BigInt(hours[0]! * 3600 + minutes[0]! * 60 + seconds[0]!) * SECOND;
+      this.days = days.map(day => day + time);
+    }
     this.cycleSize = BigInt(positions?.length ?? days.length * this.slots);
     if (zone) {
-      // Ordinary expansion visits the last selected weekday at DTSTART's
-      // clock before applying positions or COUNT. Preserve its range check
-      // if a later interval lands in Temporal's last partial week.
-      const weeks = (MAX_INSTANT - zone.lastWeekday) / cycle + 1n;
       // Even at one slot per second all ranks in Temporal's range are safe integers.
-      const limit = Number(weeks * this.cycleSize);
+      let limit = Number(this.nominalRank(zone.nominalEnd));
+      if (!zone.weekly && zone.nominalEnd < MAX_INSTANT) {
+        // Earlier slots on the last reachable day have a same-day successor.
+        // If BYDAY excludes that day, all preceding days remain eligible.
+        limit = Math.max(limit, Number(this.nominalRank(zone.nominalEnd + DAY)) - 1);
+      }
       this.zone = new CalendarZoneIndex(zone.tzid, this.separated(), origin,
         stamp => Number(this.nominalRank(stamp)), rank => {
-          if (rank >= limit) throw new RangeError('Weekly occurrence is outside the Temporal range');
+          if (rank >= limit) throw new RangeError('Calendar occurrence is outside the Temporal range');
           return this.stampAt(BigInt(rank));
         });
       this.first = BigInt(this.zone.rank(start, Infinity));
@@ -124,6 +153,7 @@ export class PeriodicCountSource implements SourceQuery {
 
   private offsetAt(rank: number): bigint {
     rank = this.positions?.[rank] ?? rank;
+    if (this.slots === 1) return this.days[rank]!;
     const clock = rank % this.slots;
     const hour = this.hours[Math.floor(clock / (this.minutes.length * this.seconds.length))]!;
     const minute = this.minutes[Math.floor(clock / this.seconds.length) % this.minutes.length]!;

@@ -1819,7 +1819,9 @@ class CalendarRuleSource implements SourceQuery {
     const spec = this.spec;
     if (spec.count === undefined) return this.calendarIndex = null;
     if (spec.freq === 'MONTHLY') return this.calendarIndex = MonthlyCountSource.from(spec, calendarPeriodDates);
-    if (spec.freq === 'WEEKLY' && spec.tzid !== 'UTC') return this.calendarIndex = PeriodicCountSource.from(spec);
+    if ((spec.freq === 'DAILY' || spec.freq === 'WEEKLY') && spec.tzid !== 'UTC') {
+      return this.calendarIndex = PeriodicCountSource.from(spec);
+    }
     return this.calendarIndex = null;
   }
 

@@ -168,17 +168,6 @@ function weeksInYear(year: number, sample: Temporal.ZonedDateTime, wkst: number)
   return Math.round(next.since(first, { largestUnit: 'days' }).days / 7);
 }
 
-function yearlyFirstWeekStart(year: number, sample: Temporal.ZonedDateTime, wkst: number): Temporal.ZonedDateTime {
-  const jan4 = sample.with({ year, month: 1, day: 4 });
-  const delta = (jan4.dayOfWeek - (wkst + 1) + 7) % 7;
-  return jan4.subtract({ days: delta }).with({
-    hour: sample.hour,
-    minute: sample.minute,
-    second: sample.second,
-    millisecond: sample.millisecond,
-  });
-}
-
 function weekNumber(
   date: Temporal.ZonedDateTime,
   wkst: number,
@@ -342,22 +331,33 @@ function emitForPeriod(periodBase: Temporal.ZonedDateTime, spec: RuleSpec, budge
     }
     case 'YEARLY': {
       if (spec.byweekno?.length) {
-        const lastWeek = weeksInYear(periodBase.year, periodBase, spec.wkst);
-        const firstWeekStart = yearlyFirstWeekStart(periodBase.year, periodBase, spec.wkst);
+        // A calendar year can include the tail of the previous week year
+        // and the start of the next. INTERVAL and BYSETPOS own the civil year.
+        const year = periodBase.year;
+        const first = firstWeekStartForYear(year, periodBase, spec.wkst);
+        const next = firstWeekStartForYear(year + 1, periodBase, spec.wkst);
         const weekdays = spec.byweekday?.length
           ? spec.byweekday.filter((w) => !w.ordinal).map((w) => w.weekday)
           : spec.bymonthday?.length || spec.byyearday?.length
             ? [0, 1, 2, 3, 4, 5, 6]
             : [spec.dtstart.dayOfWeek - 1];
-        const candidates = spec.byweekno.flatMap((weekNo) => {
-          if ((weekNo > 0 && weekNo > lastWeek) || (weekNo < 0 && -weekNo > lastWeek)) return [];
-          const weekIndex = weekNo > 0 ? weekNo - 1 : lastWeek + weekNo;
-          const weekStart = firstWeekStart.add({ weeks: weekIndex });
-          return weekdays.flatMap((weekday) => {
-            const day = weekStart.add({ days: (weekday - spec.wkst + 7) % 7 });
-            return expandByTime(day, spec, budget);
-          });
-        });
+        const candidates: Temporal.ZonedDateTime[] = [];
+        const firstOwner = first.year === year && first.day > 1 ? year - 1 : year;
+        const lastOwner = next.year === year ? year + 1 : year;
+        for (let owner = firstOwner; owner <= lastOwner; owner++) {
+          const start = firstWeekStartForYear(owner, periodBase, spec.wkst);
+          const length = weeksInYear(owner, periodBase, spec.wkst);
+          for (const number of spec.byweekno) {
+            const index = number > 0 ? number - 1 : length + number;
+            if (index < 0 || index >= length) continue;
+            const week = start.add({ weeks: index });
+            for (const weekday of weekdays) {
+              const day = week.add({ days: (weekday - spec.wkst + 7) % 7 });
+              if (day.year !== year) continue;
+              for (const value of expandByTime(day, spec, budget)) candidates.push(value);
+            }
+          }
+        }
         return applyBySetPos(candidates.filter((value) => matches(value, spec)).sort(compareByInstant), spec);
       }
 
@@ -1031,100 +1031,6 @@ function allCalendarRscaleYearlySimple(spec: RuleSpec, calendarId: string, budge
   return dedupeByInstant(out);
 }
 
-function allGregorianRscaleMonthlySimple(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  const start = spec.dtstart;
-  const targetDom = start.day;
-  let emitted = 0;
-  let safety = 0;
-  let cursor = start.with({ day: 1 });
-
-  while (safety < 10000) {
-    safety += 1;
-
-    let occ: Temporal.ZonedDateTime | null;
-    const lastDay = cursor.add({ months: 1 }).subtract({ days: 1 }).day;
-
-    if (targetDom <= lastDay) {
-      occ = cursor.with({ day: targetDom });
-    } else {
-      const skip = skipMode(spec);
-      if (skip === 'BACKWARD') {
-        occ = cursor.with({ day: lastDay });
-      } else if (skip === 'FORWARD') {
-        occ = cursor.add({ months: 1 }).with({ day: 1 });
-      } else {
-        occ = null;
-      }
-    }
-
-    if (occ) {
-      occ = withPreservedTime(occ, start);
-      if (Temporal.ZonedDateTime.compare(occ, start) >= 0) {
-        if (spec.until && Temporal.ZonedDateTime.compare(occ, spec.until) > 0) break;
-        budget.spend();
-        out.push(occ);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    }
-
-    cursor = cursor.add({ months: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(cursor, spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
-function allGregorianRscaleYearlySimple(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  const start = spec.dtstart;
-  const targetMonth = spec.bymonth?.find((value): value is number => typeof value === 'number') ?? start.month;
-  const targetDom = spec.bymonthday?.[0] ?? start.day;
-  let emitted = 0;
-  let safety = 0;
-  let year = start.year;
-
-  while (safety < 10000) {
-    safety += 1;
-
-    const monthStart = start.with({ year, month: targetMonth, day: 1 });
-    const lastDay = monthStart.add({ months: 1 }).subtract({ days: 1 }).day;
-
-    let occ: Temporal.ZonedDateTime | null;
-    if (targetDom <= lastDay) {
-      occ = monthStart.with({ day: targetDom });
-    } else {
-      const skip = skipMode(spec);
-      if (skip === 'BACKWARD') {
-        occ = monthStart.with({ day: lastDay });
-      } else if (skip === 'FORWARD') {
-        occ = monthStart.add({ months: 1 }).with({ day: 1 });
-      } else {
-        occ = null;
-      }
-    }
-
-    if (occ) {
-      occ = withPreservedTime(occ, start);
-      if (Temporal.ZonedDateTime.compare(occ, start) >= 0) {
-        if (spec.until && Temporal.ZonedDateTime.compare(occ, spec.until) > 0) break;
-        budget.spend();
-        out.push(occ);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    }
-
-    year += spec.interval;
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(start.with({ year }), spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
 function allHebrewRscaleYearlySimple(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
   return allCalendarRscaleYearlySimple(spec, 'hebrew', budget);
 }
@@ -1420,9 +1326,9 @@ export class RuleSource implements SourceQuery {
   private readonly calendar: CalendarRuleSource | null;
 
   constructor(private readonly spec: RuleSpec) {
-    // RSCALE month/year expansion keeps its dedicated invalid-date policies.
-    // Its daily and subdaily clocks share the nominal local progression.
-    this.calendar = spec.rscale && ['MONTHLY', 'YEARLY'].includes(spec.freq)
+    // Gregorian SKIP participates in the same ranked traversal as other
+    // Gregorian selectors. Other calendar systems retain their own month codes.
+    this.calendar = spec.rscale && spec.rscale !== 'GREGORIAN' && ['MONTHLY', 'YEARLY'].includes(spec.freq)
       ? null : new CalendarRuleSource(spec);
   }
 
@@ -1488,19 +1394,6 @@ export class RuleSource implements SourceQuery {
     }
 
     let result: Temporal.ZonedDateTime[];
-    if (this.spec.rscale === 'GREGORIAN') {
-      if (this.spec.freq === 'MONTHLY' && !this.spec.bymonthday?.length && !this.spec.byweekday?.length) {
-        result = allGregorianRscaleMonthlySimple(this.spec, budget);
-        this.allCache = result;
-        return result;
-      }
-      if (this.spec.freq === 'YEARLY') {
-        result = allGregorianRscaleYearlySimple(this.spec, budget);
-        this.allCache = result;
-        return result;
-      }
-    }
-
     if (this.spec.rscale === 'HEBREW' && this.spec.freq === 'YEARLY') {
       if (
         this.spec.byweekno?.length &&
@@ -1746,10 +1639,48 @@ function hasReachableClock(spec: RuleSpec): boolean {
   return false;
 }
 
+// BYWEEKNO and BYYEARDAY supply actual dates, so BYMONTHDAY only filters
+// them. Otherwise SKIP applies to every expanded day, including an implicit
+// DTSTART day when there is no other day selector.
+function gregorianSkipDays(spec: RuleSpec): number[] | undefined {
+  if (spec.rscale !== 'GREGORIAN' || !spec.skip || spec.skip === 'OMIT' ||
+      (spec.freq !== 'MONTHLY' && spec.freq !== 'YEARLY') ||
+      spec.byweekno?.length || spec.byyearday?.length || spec.byeaster !== undefined) return;
+  if (spec.bymonthday?.length) return spec.bymonthday;
+  if (!spec.byweekday?.length) return [spec.dtstart.day];
+}
+
+function adjustedGregorianDates(
+  cursor: Temporal.ZonedDateTime, spec: RuleSpec, days: number[],
+): Temporal.ZonedDateTime[] {
+  const months = spec.freq === 'MONTHLY' ? [cursor.month]
+    : spec.bymonth?.length ? spec.bymonth
+    : spec.bymonthday?.length ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [spec.dtstart.month];
+  const dates: Temporal.ZonedDateTime[] = [];
+  for (const month of months) {
+    if (typeof month !== 'number') continue;
+    const start = cursor.with({ month, day: 1 });
+    if (!matchesByMonth(start, spec)) continue;
+    const last = start.daysInMonth;
+    for (const day of days) {
+      const target = day > 0 ? day : last + day + 1;
+      let date: Temporal.ZonedDateTime;
+      if (target < 1) date = spec.skip === 'BACKWARD' ? start.subtract({ days: 1 }) : start;
+      else if (target > last) date = spec.skip === 'BACKWARD' ? start.with({ day: last }) : start.add({ months: 1 });
+      else date = start.with({ day: target });
+      // BYMONTH refers to the source month. BYDAY refers to the adjusted date.
+      if (matchesByWeekday(date, spec)) dates.push(date);
+    }
+  }
+  return dedupeByInstant(dates);
+}
+
 // Calendar dates and clock slots form a sorted Cartesian product. Keep the
 // date set small, but materialize only the selected slots, even for a dense
 // yearly rule. Positional ranks belong to the full period, before clipping.
 function calendarPeriodDates(cursor: Temporal.ZonedDateTime, spec: RuleSpec): Temporal.ZonedDateTime[] {
+  const days = gregorianSkipDays(spec);
+  if (days) return adjustedGregorianDates(cursor, spec, days);
   // The first clock slot lies on the first matching date and the last slot
   // on the last matching date. Find both endpoints before clipping any bounds.
   const positions = spec.bysetpos;
@@ -1862,11 +1793,28 @@ function *calendarPeriodCandidates(
   }
 }
 
+// BYSETPOS ranks each source month separately. A short month can select a
+// later time on the same day as its neighbor. Merge lazily before COUNT.
+function *mergeMonthSlots(
+  left: Generator<Temporal.ZonedDateTime>, right: Generator<Temporal.ZonedDateTime>, reverse: boolean,
+): Generator<Temporal.ZonedDateTime> {
+  let a = left.next(), b = right.next();
+  while (!a.done && !b.done) {
+    const order = Temporal.ZonedDateTime.compare(a.value, b.value) * (reverse ? -1 : 1);
+    yield order <= 0 ? a.value : b.value;
+    if (order <= 0) a = left.next();
+    if (order >= 0) b = right.next();
+  }
+  if (!a.done) { yield a.value; yield* left; }
+  if (!b.done) { yield b.value; yield* right; }
+}
+
 class CalendarRuleSource implements SourceQuery {
   private readonly origin: Temporal.ZonedDateTime;
   private readonly unit: 'years' | 'months' | 'weeks' | 'days' | 'hours' | 'minutes' | 'seconds';
   private readonly subdaily: boolean;
   private readonly reachableClock: boolean;
+  private readonly monthShift: -1 | 0 | 1;
   private readonly rankedCount: ElapsedSource | UtcCalendarCountSource | null;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
@@ -1878,6 +1826,9 @@ class CalendarRuleSource implements SourceQuery {
       HOURLY: 'hours', MINUTELY: 'minutes', SECONDLY: 'seconds' } as const)[spec.freq];
     this.subdaily = ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq);
     this.reachableClock = hasReachableClock(spec);
+    const days = spec.freq === 'MONTHLY' && gregorianSkipDays(spec);
+    this.monthShift = days && spec.skip === 'FORWARD' && days.some(day => day > 28) ? 1
+      : days && spec.skip === 'BACKWARD' && days.some(day => day < -28) ? -1 : 0;
     const seconds = ({ WEEKLY: 604800, DAILY: 86400, HOURLY: 3600, MINUTELY: 60, SECONDLY: 1 } as Partial<Record<RuleSpec['freq'], number>>)[spec.freq];
     // In UTC, these unfiltered calendar shapes have an exact fixed grid.
     // COUNT can be ranked directly without visiting their complete history.
@@ -1893,9 +1844,18 @@ class CalendarRuleSource implements SourceQuery {
     return this.origin.add({ [this.unit]: index * this.spec.interval });
   }
 
+  // Only months shorter than 31 days can spill, and no two are adjacent.
+  // Thus each source month participates in at most one overlapping pair.
+  private pairedMonth(cursor: Temporal.ZonedDateTime, reverse: boolean): Temporal.ZonedDateTime | undefined {
+    if (!this.monthShift || this.spec.interval !== 1) return;
+    const neighbor = cursor.add({ months: reverse ? -1 : 1 });
+    const source = (this.monthShift > 0) !== reverse ? cursor : neighbor;
+    if (source.daysInMonth < 31) return neighbor;
+  }
+
   private hasPossibleYearlyPeriod(): boolean {
     const { freq, rscale, byeaster, interval, dtstart, bysetpos } = this.spec;
-    if (freq !== 'YEARLY' || rscale || byeaster !== undefined ||
+    if (freq !== 'YEARLY' || (rscale && rscale !== 'GREGORIAN') || byeaster !== undefined ||
         !['iso8601', 'gregory'].includes(dtstart.calendarId) || !Number.isSafeInteger(interval) || interval < 1) return true;
     if (this.yearlyEmpty !== undefined) return !this.yearlyEmpty;
 
@@ -1916,9 +1876,18 @@ class CalendarRuleSource implements SourceQuery {
     return false;
   }
 
-  private index(value: Temporal.ZonedDateTime): number {
-    if (this.spec.freq === 'YEARLY' && this.spec.byweekno?.length) {
-      return Math.max(0, Math.floor((weekNumber(value, this.spec.wkst).weekYear - this.origin.year) / this.spec.interval));
+  private index(value: Temporal.ZonedDateTime, upper = false): number {
+    // Locate the calendar period independently of DTSTART's clock. A selected
+    // time on day one may be earlier than the clock carried by the cursor.
+    if (this.spec.freq === 'YEARLY') {
+      return Math.max(0, Math.floor((value.year - this.origin.year) / this.spec.interval));
+    }
+    if (this.spec.freq === 'MONTHLY') {
+      // A boundary day may have come from the neighboring source month.
+      let months = (value.year - this.origin.year) * 12 + value.month - this.origin.month;
+      if (!upper && this.monthShift > 0 && value.day === 1) months--;
+      if (upper && this.monthShift < 0 && value.day === value.daysInMonth) months++;
+      return Math.max(0, Math.floor(months / this.spec.interval));
     }
     const difference = this.origin.until(value, { largestUnit: this.unit });
     const amount = this.unit === 'weeks' ? difference.weeks : difference[this.unit];
@@ -1927,8 +1896,8 @@ class CalendarRuleSource implements SourceQuery {
 
   private floor(value: Temporal.ZonedDateTime): Temporal.ZonedDateTime {
     const zero = { millisecond: 0, microsecond: 0, nanosecond: 0 };
-    if (this.spec.freq === 'YEARLY' && this.spec.byweekno?.length) {
-      return yearlyFirstWeekStart(value.year, value, this.spec.wkst).with({ ...zero, hour: 0, minute: 0, second: 0 });
+    if (this.monthShift < 0) {
+      return value.subtract({ days: 1 }).with({ ...zero, hour: 0, minute: 0, second: 0 });
     }
     if (this.spec.freq === 'SECONDLY') return value.with(zero);
     if (this.spec.freq === 'MINUTELY') return value.with({ ...zero, second: 0 });
@@ -2026,7 +1995,12 @@ class CalendarRuleSource implements SourceQuery {
       } else if (weeklyOffsets && Math.abs(cursor.epochMilliseconds) < COMPLETE_WEEK_LIMIT_MS) {
         candidates = weeklySlotCandidates(cursor, weeklyOffsets, lower, nominalEnd);
       } else {
-        candidates = calendarPeriodCandidates(cursor, this.spec, lower, nominalEnd);
+        const slots = calendarPeriodCandidates(cursor, this.spec, lower, nominalEnd);
+        const neighbor = this.pairedMonth(cursor, false);
+        if (neighbor) {
+          candidates = mergeMonthSlots(slots, calendarPeriodCandidates(neighbor, this.spec, lower, nominalEnd), false);
+          index++;
+        } else candidates = slots;
       }
       for (const candidate of candidates) {
         if (pending.length && (!bufferUntil || Temporal.ZonedDateTime.compare(candidate, bufferUntil) > 0)) yield* drain();
@@ -2168,9 +2142,16 @@ class CalendarRuleSource implements SourceQuery {
     // avoids visiting a dense year's earlier clock slots for a point query.
     if (!this.subdaily && this.spec.tzid === 'UTC') {
       const upper = this.queryNominal(before, true);
-      for (let index = this.index(upper), attempts = 0; index >= 0; index--, attempts++) {
+      for (let index = this.index(upper, true), attempts = 0; index >= 0; index--, attempts++) {
         if (attempts >= 10_000) throw new RecurrenceSearchLimitError();
-        for (const value of calendarPeriodCandidates(this.at(index), this.spec, undefined, upper, true)) {
+        const cursor = this.at(index);
+        let candidates = calendarPeriodCandidates(cursor, this.spec, undefined, upper, true);
+        const neighbor = index > 0 && this.pairedMonth(cursor, true);
+        if (neighbor) {
+          candidates = mergeMonthSlots(candidates, calendarPeriodCandidates(neighbor, this.spec, undefined, upper, true), true);
+          index--;
+        }
+        for (const value of candidates) {
           budget.spend();
           if (value.epochNanoseconds < this.spec.dtstart.epochNanoseconds) return null;
           if (inc ? value.epochNanoseconds <= before.epochNanoseconds : value.epochNanoseconds < before.epochNanoseconds) return value;
@@ -2178,7 +2159,7 @@ class CalendarRuleSource implements SourceQuery {
       }
       return null;
     }
-    const end = this.index(this.queryNominal(before, true));
+    const end = this.index(this.queryNominal(before, true), true);
     let width = 1;
     while (true) {
       const begin = Math.max(0, end - width);

@@ -6,6 +6,7 @@ import { compareByInstant, dedupeByInstant, dedupeSortedByInstant } from './temp
 import { CandidateBudget, RecurrenceSearchLimitError } from './SearchLimitError.ts';
 import { ElapsedSource } from './ElapsedSource.ts';
 import { UtcCalendarCountSource } from './UtcCalendarCountSource.ts';
+import { UtcMonthlyCountSource } from './UtcMonthlyCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
 const timePartsCache = new WeakMap<RuleSpec, { hours?: number[]; minutes?: number[]; seconds?: number[] }>();
@@ -1821,6 +1822,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly reachableClock: boolean;
   private readonly monthShift: -1 | 0 | 1;
   private readonly rankedCount: ElapsedSource | UtcCalendarCountSource | null;
+  private monthlyCount: UtcMonthlyCountSource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
   private cache: Temporal.ZonedDateTime[] | null = null;
@@ -1843,6 +1845,14 @@ class CalendarRuleSource implements SourceQuery {
         spec.byweekno, spec.byweekday, spec.bysetpos].some(values => values?.length)
       ? new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${seconds * spec.interval}S`, count: spec.count, tzid: spec.tzid })
       : UtcCalendarCountSource.from(spec);
+  }
+
+  // Defer layout construction until the first query. A fully materialized
+  // monthly rule already has a binary-searchable array for bounded queries.
+  private get monthly(): UtcMonthlyCountSource | null {
+    if (this.spec.freq !== 'MONTHLY' || this.spec.count === undefined) return null;
+    if (this.monthlyCount === undefined) this.monthlyCount = UtcMonthlyCountSource.from(this.spec, calendarPeriodDates);
+    return this.monthlyCount;
   }
 
   private at(index: number): Temporal.ZonedDateTime {
@@ -2035,7 +2045,8 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(this.cache.length);
       return this.cache;
     }
-    if (this.rankedCount) return this.cache = this.rankedCount.all(budget);
+    const ranked = this.rankedCount ?? this.monthly;
+    if (ranked) return this.cache = ranked.all(budget);
     const out: Temporal.ZonedDateTime[] = [];
     const limit = this.spec.count ?? (this.spec.until ? Infinity : 513);
     if (limit === 0) return this.cache = out;
@@ -2047,8 +2058,9 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   *iterate(budget: CandidateBudget, upper?: Temporal.Instant): Generator<Temporal.ZonedDateTime> {
-    if (this.rankedCount && !upper) {
-      yield* this.rankedCount.iterate(budget);
+    const ranked = this.rankedCount ?? this.monthly;
+    if (ranked && !upper) {
+      yield* ranked.iterate(budget);
       return;
     }
     let count = 0;
@@ -2084,6 +2096,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(end - start);
       return this.cache.slice(start, end);
     }
+    if (this.monthly) return this.monthly.between(after, before, inc, budget);
     return [...this.iterateWindow(window, budget)];
   }
 
@@ -2101,6 +2114,10 @@ class CalendarRuleSource implements SourceQuery {
       }
       return;
     }
+    if (this.monthly) {
+      yield* this.monthly.iterateWindow({ after, before, inc }, budget);
+      return;
+    }
     const lower = this.queryNominal(inc || !before ? after : after.add({ nanoseconds: 1 }), false);
     const upper = before && (inc ? before : before.subtract({ nanoseconds: 1 }));
     const values = this.spec.count !== undefined ? this.iterate(budget, upper) : this.values(budget, this.index(lower), upper, lower);
@@ -2116,6 +2133,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend();
       return this.cache[this.cacheIndex(after, !inc)] ?? null;
     }
+    if (this.monthly) return this.monthly.after(after, inc, budget);
     const lower = this.queryNominal(after, false);
     const values = this.spec.count !== undefined ? this.iterate(budget) : this.values(budget, this.index(lower), undefined, lower);
     for (const value of values) {
@@ -2131,6 +2149,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend();
       return this.cache[this.cacheIndex(before, inc) - 1] ?? null;
     }
+    if (this.monthly) return this.monthly.before(before, inc, budget);
     if (this.spec.count !== undefined) {
       let result: Temporal.ZonedDateTime | null = null;
       for (const value of this.iterate(budget, before)) {

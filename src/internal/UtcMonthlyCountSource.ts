@@ -1,0 +1,239 @@
+import { Temporal } from 'temporal-polyfill';
+import type { CandidateBudget } from './SearchLimitError.ts';
+import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
+
+const CYCLE_MONTHS = 4_800;
+const BASE_YEAR = 2000;
+const CYCLE_DAYS = 146_097;
+const DAY_MS = 86_400_000;
+const SECOND = 1_000_000_000n;
+const LAST_MONTH = 275760 * 12 + 8;
+
+type MonthDates = (cursor: Temporal.ZonedDateTime, spec: RuleSpec) => Temporal.ZonedDateTime[];
+type Layout = { days: number[]; positions?: number[]; size: number };
+const EMPTY: Layout = { days: [], size: 0 };
+
+function gcd(a: number, b: number): number {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+// The number of selected slots is independent of the month in these cases.
+// Plain weekdays occur at least four times, so their two endpoints are distinct.
+function constantSize(spec: RuleSpec): boolean {
+  if (spec.bymonth?.length) return false;
+  const days = spec.bymonthday, weekdays = spec.byweekday;
+  if (!weekdays?.length) {
+    return days?.length ? days.length === 1 && Math.abs(days[0]!) <= 28 : spec.dtstart.day <= 28;
+  }
+  if (days?.length) return false;
+  if (weekdays.length === 1 && weekdays[0]!.ordinal && Math.abs(weekdays[0]!.ordinal) <= 4) return true;
+  return !!spec.bysetpos?.length && spec.bysetpos.every(pos => Math.abs(pos) === 1) &&
+    weekdays.every(day => !day.ordinal);
+}
+
+/** Direct UTC month queries. Only counts, day numbers and clock selectors are retained. */
+export class UtcMonthlyCountSource implements SourceQuery {
+  static from(spec: RuleSpec, dates: MonthDates): UtcMonthlyCountSource | null {
+    if (spec.freq !== 'MONTHLY' || spec.count === undefined || !Number.isSafeInteger(spec.count) || spec.count <= 0 ||
+        spec.tzid !== 'UTC' || spec.dtstart.timeZoneId !== 'UTC' || spec.dtstart.calendarId !== 'iso8601' ||
+        spec.dtstart.year >= 275760 || !Number.isSafeInteger(spec.interval) || spec.interval < 1 || spec.until || spec.rscale || spec.skip ||
+        spec.byeaster !== undefined || spec.byyearday?.length || spec.byweekno?.length ||
+        spec.byweekday?.some(d => !Number.isInteger(d.weekday) || d.weekday < 0 || d.weekday > 6 ||
+          (d.ordinal !== undefined && !Number.isInteger(d.ordinal))) ||
+        spec.bymonthday?.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 31) ||
+        spec.bysetpos?.some(p => !Number.isSafeInteger(p) || !p)) return null;
+
+    const { dtstart } = spec;
+    const clock = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
+      .map(values => [...new Set(values)].sort((a, b) => a - b));
+    if (clock.some((list, i) => !list.length ||
+      list.some(n => !Number.isInteger(n) || n < 0 || n >= (i === 0 ? 24 : 60)))) return null;
+    const source = new UtcMonthlyCountSource(spec, dates, clock[0]!, clock[1]!, clock[2]!);
+    // Keep the general search-limit contract for unreachable selectors.
+    return source.locate(0) ? source : null;
+  }
+
+  private readonly origin: number;
+  private readonly cycle: number;
+  private readonly slots: number;
+  private readonly fraction: bigint;
+  private readonly fixed?: number;
+  private readonly first: number;
+  private readonly end: number;
+  private readonly layouts: Layout[] = [];
+  private readonly prefix = [0];
+
+  private constructor(
+    private readonly spec: RuleSpec, private readonly dates: MonthDates,
+    private readonly hours: number[], private readonly minutes: number[], private readonly seconds: number[],
+  ) {
+    const start = spec.dtstart;
+    this.origin = start.year * 12 + start.month - 1;
+    this.cycle = CYCLE_MONTHS / gcd(CYCLE_MONTHS, spec.interval);
+    this.slots = hours.length * minutes.length * seconds.length;
+    this.fraction = BigInt(start.millisecond * 1_000_000 + start.microsecond * 1000 + start.nanosecond);
+    const layout = this.layout(0);
+    if (constantSize(spec)) this.fixed = layout.size;
+    // Rank BYSETPOS over the complete first month before excluding early slots.
+    this.first = this.boundary(layout, this.origin, start.epochNanoseconds);
+    this.end = this.first + spec.count!;
+  }
+
+  // Map to 2000..2399 before using Date.UTC, including for years 0..99 and BCE.
+  private phase(month: number): number {
+    return ((month % CYCLE_MONTHS) + CYCLE_MONTHS) % CYCLE_MONTHS;
+  }
+
+  private layout(period: number): Layout {
+    const phase = this.phase(this.origin + period * (this.spec.interval % CYCLE_MONTHS));
+    const month = phase % 12 + 1;
+    if (this.spec.bymonth?.length && !this.spec.bymonth.includes(month)) return EMPTY;
+    const first = Date.UTC(BASE_YEAR, phase, 1) / DAY_MS;
+    const length = Date.UTC(BASE_YEAR, phase + 1, 1) / DAY_MS - first;
+    const key = (length - 28) * 7 + first % 7;
+    const cached = this.layouts[key];
+    if (cached) return cached;
+
+    // Reuse the engine's day selection. Each month length and starting weekday
+    // needs just one expansion, even for ordinal or overlapping selectors.
+    const cursor = Temporal.ZonedDateTime.from({
+      year: BASE_YEAR + Math.floor(phase / 12), month, day: 1, timeZone: 'UTC',
+    });
+    const days = this.dates(cursor, this.spec).map(date => date.day - 1);
+    const size = days.length * this.slots;
+    const positions = this.spec.bysetpos?.length
+      ? [...new Set(this.spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
+        .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b)
+      : undefined;
+    return this.layouts[key] = { days, positions, size: positions?.length ?? size };
+  }
+
+  private monthStart(month: number): bigint {
+    const phase = this.phase(month);
+    const cycles = Math.floor((month - BASE_YEAR * 12) / CYCLE_MONTHS);
+    const epochDay = Date.UTC(BASE_YEAR, phase, 1) / DAY_MS + cycles * CYCLE_DAYS;
+    return BigInt(epochDay * 86_400) * SECOND + this.fraction;
+  }
+
+  private offset(layout: Layout, index: number): number {
+    const rank = layout.positions?.[index] ?? index;
+    const day = layout.days[Math.floor(rank / this.slots)]!;
+    const clock = rank % this.slots;
+    const hour = this.hours[Math.floor(clock / (this.minutes.length * this.seconds.length))]!;
+    const minute = this.minutes[Math.floor(clock / this.seconds.length) % this.minutes.length]!;
+    return day * 86_400 + hour * 3600 + minute * 60 + this.seconds[clock % this.seconds.length]!;
+  }
+
+  private boundary(layout: Layout, month: number, stamp: bigint): number {
+    // At most 31 days of nanoseconds, exactly representable as a JS number.
+    const delta = Number(stamp - this.monthStart(month));
+    let lo = 0, hi = layout.size;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (this.offset(layout, mid) * 1_000_000_000 < delta) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  // Grow only to the requested month or rank, never beyond one interval cycle.
+  private extend(periods: number, rank: number): void {
+    const stop = Math.min(periods, this.cycle);
+    while (this.prefix.length - 1 < stop && this.prefix[this.prefix.length - 1]! <= rank) {
+      const period = this.prefix.length - 1;
+      this.prefix.push(this.prefix[period]! + this.layout(period).size);
+    }
+  }
+
+  private preceding(period: number): number {
+    if (this.fixed !== undefined) return period * this.fixed;
+    this.extend(period, this.end - 1);
+    if (period < this.prefix.length) return this.prefix[period]!;
+    if (this.prefix.length <= this.cycle) return this.end;
+    return Math.floor(period / this.cycle) * this.prefix[this.cycle]! + this.prefix[period % this.cycle]!;
+  }
+
+  // Return the first rank at the boundary, or strictly after it when requested.
+  private rank(bound: Temporal.Instant, strict: boolean): number {
+    const stamp = bound.epochNanoseconds + (strict ? 1n : 0n);
+    if (stamp <= this.spec.dtstart.epochNanoseconds) return this.first;
+    const date = new Date(bound.epochMilliseconds);
+    const month = date.getUTCFullYear() * 12 + date.getUTCMonth();
+    const delta = month - this.origin;
+    const period = Math.ceil(delta / this.spec.interval);
+    let rank = this.preceding(period);
+    if (rank < this.end && delta % this.spec.interval === 0) {
+      rank += this.boundary(this.layout(period), month, stamp);
+    }
+    return Math.min(rank, this.end);
+  }
+
+  private locate(rank: number): { period: number; index: number } | null {
+    if (this.fixed !== undefined) {
+      return this.fixed ? { period: Math.floor(rank / this.fixed), index: rank % this.fixed } : null;
+    }
+    this.extend(this.cycle, rank);
+    const size = this.prefix[this.prefix.length - 1]!;
+    if (!size) return null;
+    // With a partial prefix we already found the rank, so cycles is zero.
+    const cycles = Math.floor(rank / size);
+    const within = rank % size;
+    let lo = 0, hi = this.prefix.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (this.prefix[mid + 1]! <= within) lo = mid + 1;
+      else hi = mid;
+    }
+    return { period: cycles * this.cycle + lo, index: within - this.prefix[lo]! };
+  }
+
+  private *range(start: number, end: number, budget?: CandidateBudget): Generator<Temporal.ZonedDateTime> {
+    for (let rank = start; rank < end;) {
+      const location = this.locate(rank);
+      if (!location) return;
+      const month = this.origin + location.period * this.spec.interval;
+      if (month > LAST_MONTH) throw new RangeError('Monthly occurrence is outside the Temporal range');
+      const layout = this.layout(location.period);
+      const base = this.monthStart(month);
+      for (let i = location.index; i < layout.size && rank < end; i++, rank++) {
+        const stamp = base + BigInt(this.offset(layout, i)) * SECOND;
+        budget?.spend();
+        yield Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO('UTC');
+      }
+    }
+  }
+
+  after(bound: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
+    const rank = this.rank(bound, !inc);
+    return this.range(rank, Math.min(this.end, rank + 1), budget).next().value ?? null;
+  }
+
+  before(bound: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
+    const end = this.rank(bound, inc);
+    return end > this.first ? this.range(end - 1, end, budget).next().value ?? null : null;
+  }
+
+  iterateWindow({ after, before, inc }: QueryWindow, budget: CandidateBudget): Generator<Temporal.ZonedDateTime> {
+    return this.range(this.rank(after, !inc), before ? this.rank(before, inc) : this.end, budget);
+  }
+
+  between(after: Temporal.Instant, before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+    return this.collect(this.rank(after, !inc), this.rank(before, inc), budget);
+  }
+
+  iterate(budget: CandidateBudget): Generator<Temporal.ZonedDateTime> {
+    return this.range(this.first, this.end, budget);
+  }
+
+  all(budget: CandidateBudget): Temporal.ZonedDateTime[] {
+    return this.collect(this.first, this.end, budget);
+  }
+
+  private collect(start: number, end: number, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+    if (start >= end) return [];
+    // Check the entire allocation up front. Streaming queries spend as they yield.
+    budget.spend(end - start);
+    return [...this.range(start, end)];
+  }
+}

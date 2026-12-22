@@ -1684,15 +1684,18 @@ function calendarPeriodDates(cursor: Temporal.ZonedDateTime, spec: RuleSpec): Te
   // The first clock slot lies on the first matching date and the last slot
   // on the last matching date. Find both endpoints before clipping any bounds.
   const positions = spec.bysetpos;
-  if (spec.freq === 'MONTHLY' && positions?.length && positions.every(pos => pos === 1 || pos === -1) &&
+  // Temporal ends in September 275760. Keep the general expansion's range
+  // checks for that partial year, even when only the first date is requested.
+  const wholeYear = spec.freq === 'YEARLY' && !spec.bymonth?.length && !spec.rscale && cursor.year < 275760;
+  if ((spec.freq === 'MONTHLY' || wholeYear) && positions?.length && positions.every(pos => pos === 1 || pos === -1) &&
       cursor.calendarId === 'iso8601' && spec.byweekday?.length &&
       !spec.bymonthday?.length && !spec.byyearday?.length && !spec.byweekno?.length &&
       spec.byeaster === undefined && spec.byweekday.every(({ weekday, ordinal }) =>
         !ordinal && Number.isInteger(weekday) && weekday >= 0 && weekday < 7)) {
     if (!matchesByMonth(cursor, spec)) return [];
-    const lastDay = cursor.daysInMonth;
-    const firstWeekday = cursor.dayOfWeek - 1; // Monthly periods start on day one.
-    const lastWeekday = (firstWeekday + lastDay - 1) % 7;
+    const periodDays = wholeYear ? cursor.daysInYear : cursor.daysInMonth;
+    const firstWeekday = cursor.dayOfWeek - 1;
+    const lastWeekday = (firstWeekday + periodDays - 1) % 7;
     let daysForward = 6, daysBack = 6;
     for (const { weekday } of spec.byweekday) {
       daysForward = Math.min(daysForward, (weekday - firstWeekday + 7) % 7);
@@ -1700,7 +1703,9 @@ function calendarPeriodDates(cursor: Temporal.ZonedDateTime, spec: RuleSpec): Te
     }
     const dates: Temporal.ZonedDateTime[] = [];
     if (positions.includes(1)) dates.push(cursor.with({ day: 1 + daysForward }));
-    if (positions.includes(-1)) dates.push(cursor.with({ day: lastDay - daysBack }));
+    if (positions.includes(-1)) {
+      dates.push(wholeYear ? cursor.with({ month: 12, day: 31 - daysBack }) : cursor.with({ day: periodDays - daysBack }));
+    }
     return dates;
   }
   return emitForPeriod(cursor, { ...spec, byhour: [0], byminute: [0], bysecond: [0], bysetpos: undefined });

@@ -22,7 +22,7 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (count === undefined && subdaily && (zoned || spec.freq !== 'HOURLY')) return null;
+    if (count === undefined && subdaily && (zoned || secondly)) return null;
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
@@ -93,8 +93,13 @@ export class PeriodicCountSource implements SourceQuery {
       const hourFilter = subdaily && spec.byhour?.length ? selectedHours : undefined;
       const minuteFilter = (minutely || secondly) && spec.byminute?.length ? selectedMinutes : undefined;
       const secondFilter = secondly && spec.bysecond?.length ? selectedSeconds : undefined;
-      if (secondly && (weekdays?.length || hourFilter || minuteFilter || secondFilter)) {
-        offsets = new SecondGrid(interval, startWeekday * unitsPerDay + startUnit,
+      // Avoid materializing up to 10,080 minute offsets on the first
+      // query. The compressed grid stores the start of each active minute.
+      const compactMinutes = minutely && count === undefined && (weekdays?.length || hourFilter);
+      if (compactMinutes || (secondly && (weekdays?.length || hourFilter || minuteFilter || secondFilter))) {
+        const scale = minutely ? 60 : 1;
+        if (!Number.isSafeInteger(interval * scale)) return null;
+        offsets = new SecondGrid(interval * scale, (startWeekday * unitsPerDay + startUnit) * scale,
           weekdays?.length ? weekdays : undefined, hourFilter, minuteFilter, secondFilter);
         cycle = offsets.cycle;
       } else {
@@ -344,10 +349,13 @@ class PeriodicGrid {
   }
 
   private offsetAt(rank: number): bigint {
-    if (!Array.isArray(this.offsets)) return this.offsets.offsetAt(rank);
     if (this.positions) {
       const size = this.selectedPerPeriod;
       rank = size ? Math.floor(rank / size) * this.slots + this.positions[rank % size]! : this.positions[rank]!;
+    }
+    if (!Array.isArray(this.offsets)) {
+      if (this.slots === 1 && this.seconds[0] === 0) return this.offsets.offsetAt(rank);
+      return this.offsets.offsetAt(Math.floor(rank / this.slots)) + BigInt(this.seconds[rank % this.slots]!) * SECOND;
     }
     if (this.slots === 1) return this.offsets[rank]!;
     const clock = rank % this.slots;
@@ -362,7 +370,11 @@ class PeriodicGrid {
     if (delta <= 0n) return 0n;
     const cycle = delta / this.cycle;
     const remainder = delta % this.cycle;
-    if (!Array.isArray(this.offsets)) return cycle * this.cycleSize + BigInt(this.offsets.rankBefore(remainder));
+    // The compressed cursor rank is also the occurrence rank only when
+    // every selected period contributes a single slot at its start.
+    if (!Array.isArray(this.offsets) && this.slots === 1 && this.seconds[0] === 0) {
+      return cycle * this.cycleSize + BigInt(this.offsets.rankBefore(remainder));
+    }
     let lo = 0, hi = Number(this.cycleSize);
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
@@ -409,7 +421,7 @@ export class OpenPeriodicSource {
 
   private monthIndex(shift: bigint): DailyMonthIndex {
     const grid = this.grid;
-    // An hourly cycle can start mid-day and a shift can change that hour.
+    // A subdaily cycle can start mid-day and a shift can change its time.
     // Resolve month boundaries from midnight, including before the epoch,
     // while keeping the original clock phase for rank and slot lookups.
     const origin = grid.origin + shift;
@@ -429,7 +441,7 @@ export class OpenPeriodicSource {
       // Rebase by whole cycles to preserve INTERVAL and weekday phase.
       // Extend backwards only until we have a predecessor for before().
       const cycles = (lower - grid.origin) / grid.cycle;
-      // Start with a month for sparse day selectors and short hourly
+      // Start with a month for sparse day selectors and short subdaily
       // cycles, so an excluded month doesn't take many retries to cross.
       const initialWidth = this.filter.monthDays || grid.cycle < DAY
         ? (31n * DAY + grid.cycle - 1n) / grid.cycle : 1n;

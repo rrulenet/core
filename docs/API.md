@@ -101,13 +101,23 @@ selectors when open or limited by `UNTIL`. The engine advances by
 selects positions within that hour before clipping to `DTSTART` and the
 inclusive `UNTIL`. Month and month-day boundaries fall at midnight UTC
 even when the interval shifts the hour from one day to the next.
-Filtered hourly rules in named zones still use calendar traversal
-without `COUNT`.
+
+Filtered ISO `MINUTELY` rules in UTC can also seek directly when open
+or limited by `UNTIL`. `BYDAY`, `BYHOUR` and `BYMINUTE` filter the minutes
+reachable from `DTSTART`. Only `BYSECOND` expands each minute. `BYSETPOS`
+selects from its distinct seconds before clipping to the rule bounds.
+For example, a seven-minute interval starting at 23:54:15 with
+`BYMINUTE=54,1,15;BYSECOND=5,45` yields 23:54:45, 00:01:05, 00:01:45
+and 00:15:05. The minute filter skips 00:08 without restarting the interval.
+Filtered hourly and minutely rules in named zones still use calendar
+traversal without `COUNT`.
 
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or
 `BYMONTHDAY`, the engine indexes dates near the query and looks back for
-a predecessor when needed. For example, with `BYMONTH=2;BYMONTHDAY=29`,
+a predecessor when needed. If a full repeat of the interval and calendar
+filters would exceed the Temporal range, the engine keeps calendar
+traversal. For example, with `BYMONTH=2;BYMONTHDAY=29`,
 the matches on either side of 2100 are in 2096 and 2104.
 
 In named zones, the engine resolves skipped and repeated wall times

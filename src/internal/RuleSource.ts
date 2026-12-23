@@ -1855,7 +1855,7 @@ class CalendarRuleSource implements SourceQuery {
       if (bound.epochNanoseconds > index.limit) return null;
       // Traversal projects a lower bound into the local clock before
       // clipping to DTSTART. A negative offset can underflow that clock.
-      if (this.spec.tzid !== 'UTC' && this.spec.freq === 'HOURLY' && lower.epochNanoseconds < -MAX_WITH_OFFSET) return null;
+      if (this.subdaily && this.spec.tzid !== 'UTC' && lower.epochNanoseconds < -MAX_WITH_OFFSET) return null;
     }
     // At either Temporal extreme a weekly month query can fail when its
     // bound is projected onto the local calendar, even after COUNT ends.

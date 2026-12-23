@@ -109,13 +109,19 @@ When the clock moves back, an ambiguous hour contributes only its earlier
 passage. Queries during the second passage can still find the preceding
 and following occurrences by instant.
 
-Filtered ISO `MINUTELY` rules in UTC can also seek directly when open
-or limited by `UNTIL`. `BYDAY`, `BYHOUR` and `BYMINUTE` filter the minutes
-reachable from `DTSTART`. Only `BYSECOND` expands each minute. `BYSETPOS`
-selects from its distinct seconds before clipping to the rule bounds.
+ISO `MINUTELY` rules in UTC and named zones can also seek directly when
+open or limited by `UNTIL`. In named zones, `INTERVAL` advances in local
+minutes from `DTSTART`, even across an offset change. Plain `BYDAY`,
+`BYHOUR` and `BYMINUTE` filter the reachable minutes.
+Only `BYSECOND` expands each minute. `BYSETPOS` selects from its distinct
+seconds before time zone resolution and clipping to the rule bounds.
 For example, a seven-minute interval starting at 23:54:15 with
 `BYMINUTE=54,1,15;BYSECOND=5,45` yields 23:54:45, 00:01:05, 00:01:45
 and 00:15:05. The minute filter skips 00:08 without restarting the interval.
+
+On the spring transition date in Chicago, a seven-minute rule starting
+at 01:58 returns 03:01, 03:05 and 03:08 next. The missing 02:05 shifts
+to 03:05, so it follows the regular 03:01 occurrence in instant order.
 
 Filtered ISO `SECONDLY` rules in UTC also support direct queries when
 open or limited by `UNTIL`. `BYDAY`, `BYHOUR`, `BYMINUTE` and `BYSECOND`
@@ -123,8 +129,8 @@ filter the seconds reachable from `DTSTART`. Each surviving period has
 one slot, so `BYSETPOS=1,-1` selects it once. A seven-second interval
 starting at 23:59:54 with `BYSECOND=1,15` reaches 00:00:01 and 00:00:15.
 The fractional second of `DTSTART` is preserved across date boundaries.
-In named zones, `MINUTELY` and `SECONDLY` rules still use calendar
-traversal without `COUNT`.
+In named zones, `SECONDLY` rules still use calendar traversal without
+`COUNT`.
 
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or

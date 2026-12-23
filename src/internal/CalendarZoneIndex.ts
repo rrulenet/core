@@ -116,6 +116,9 @@ export class CalendarZoneIndex {
     if (lo >= nominalLimit) return limit;
     const upper = stamp > MAX - DAY ? MAX : stamp + DAY;
     let hi = this.rankAt(upper, nominalLimit);
+    // The initial, uncapped DTSTART lookup usually clips nothing. Check
+    // the first resolved instant before bisecting a dense local day.
+    if (limit === Infinity && lo === 0 && hi > 1 && this.resolve(0).epochNanoseconds >= stamp) return 0;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
       if (this.resolve(mid).epochNanoseconds < stamp) lo = mid + 1;

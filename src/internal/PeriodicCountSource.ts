@@ -5,18 +5,22 @@ import { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 
 const SECOND = 1_000_000_000n;
-const DAY = 86_400n * SECOND;
+const HOUR = 3600n * SECOND;
+const DAY = 24n * HOUR;
 const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
 
-/** Rank weekly and daily COUNT rules over a repeating grid of nominal slots. */
+/** Rank weekly, daily and hourly COUNT rules over a repeating grid of nominal slots. */
 export class PeriodicCountSource implements SourceQuery {
   static from(spec: RuleSpec): PeriodicCountSource | null {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
-    if (spec.freq !== 'WEEKLY' && spec.freq !== 'DAILY') return null;
+    const weekly = spec.freq === 'WEEKLY';
+    const hourly = spec.freq === 'HOURLY';
+    if (!weekly && !hourly && spec.freq !== 'DAILY') return null;
+    if (hourly && (!zoned || spec.byweekday?.some(day => day.ordinal))) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
-      if (spec.freq !== 'DAILY') return null;
+      if (weekly) return null;
       filter = {};
       if (spec.bymonth?.length) {
         if (!spec.bymonth.every((m): m is number =>
@@ -36,9 +40,9 @@ export class PeriodicCountSource implements SourceQuery {
         spec.until || spec.rscale || spec.byeaster !== undefined ||
         spec.byyearday?.length || spec.byweekno?.length) return null;
 
-    const [hours, minutes, seconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
+    const [selectedHours, minutes, seconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
       .map(values => [...new Set(values)].sort((a, b) => a - b)) as [number[], number[], number[]];
-    if ([hours, minutes, seconds].some((values, index) => !values.length ||
+    if ([selectedHours, minutes, seconds].some((values, index) => !values.length ||
       values.some(value => !Number.isInteger(value) || value < 0 || value >= (index === 0 ? 24 : 60)))) return null;
 
     const startWeekday = dtstart.dayOfWeek - 1;
@@ -49,63 +53,83 @@ export class PeriodicCountSource implements SourceQuery {
     // DTSTART lies in the second passage through an overlap.
     const wall = zoned ? start + BigInt(dtstart.offsetNanoseconds) : start;
     const startOfDay = wall - BigInt(dtstart.hour * 3600 + dtstart.minute * 60 + dtstart.second) * SECOND;
-    const step = BigInt(interval) * DAY;
-
-    const weekly = spec.freq === 'WEEKLY';
-    let origin = startOfDay;
+    const unit = hourly ? HOUR : DAY;
+    const step = BigInt(interval) * unit;
+    let origin = hourly ? startOfDay + BigInt(dtstart.hour) * HOUR : startOfDay;
     let cycle: bigint;
-    let days: bigint[];
+    let offsets: bigint[];
     let nominalEnd = MAX_INSTANT;
     if (weekly) {
       if (!Number.isInteger(spec.wkst) || spec.wkst < 0 || spec.wkst > 6) return null;
       const offset = BigInt((startWeekday - spec.wkst + 7) % 7) * DAY;
       origin -= offset;
       cycle = 7n * step;
-      days = [...new Set(weekdays?.length ? weekdays : [startWeekday])]
+      offsets = [...new Set(weekdays?.length ? weekdays : [startWeekday])]
         .map(day => (day - spec.wkst + 7) % 7).sort((a, b) => a - b).map(day => BigInt(day) * DAY);
       if (zoned) {
         // Expansion checks every selected weekday before applying COUNT.
-        const lastWeekday = wall - offset + days.at(-1)!;
+        const lastWeekday = wall - offset + offsets.at(-1)!;
         nominalEnd = origin + ((MAX_INSTANT - lastWeekday) / cycle + 1n) * cycle;
       }
     } else {
-      // An interval divisible by seven always reaches the same weekday.
-      // Every other interval visits all seven weekdays before repeating.
-      const length = !weekdays?.length || interval % 7 === 0 ? 1 : 7;
-      cycle = step * BigInt(length);
-      days = Array.from({ length }, (_, index) => index)
-        .filter(index => !weekdays?.length || weekdays.includes((startWeekday + index * (interval % 7)) % 7))
-        .map(index => BigInt(index) * step);
-      if (!days.length) return null;
+      // Hourly BYHOUR filters the cursor. Only minutes and seconds
+      // expand within its period. Repeat once the local clock and any
+      // weekday selector return to their initial phase (at most 168 steps).
+      const unitsPerDay = hourly ? 24 : 1;
+      const modulus = weekdays?.length ? 7 * unitsPerDay
+        : hourly && (spec.byhour?.length || filter) ? 24 : 1;
+      const first = (startWeekday * unitsPerDay + (hourly ? dtstart.hour : 0)) % modulus;
+      let phase = first;
+      cycle = 0n;
+      offsets = [];
+      do {
+        if ((!weekdays?.length || weekdays.includes(Math.floor(phase / unitsPerDay))) &&
+            (!hourly || !spec.byhour?.length || selectedHours.includes(phase % 24))) offsets.push(cycle);
+        cycle += step;
+        phase = (phase + interval % modulus) % modulus;
+      } while (phase !== first);
+      if (!offsets.length) return null;
       if (zoned || filter) {
         // General expansion advances the cursor at DTSTART's clock before
-        // yielding the final slot of a day. Keep that lookahead in range.
+        // yielding the final slot of a period. Keep that lookahead in range.
         const lastPeriod = (MAX_INSTANT - wall) / step;
         if (!lastPeriod) return null;
-        nominalEnd = startOfDay + lastPeriod * step;
+        nominalEnd = origin + lastPeriod * step;
       }
     }
 
+    const hours = hourly ? [0] : selectedHours;
     // BYSETPOS ranks a complete frequency period before DTSTART clipping
-    // and zone resolution. A daily repeat cycle can contain several periods.
+    // and zone resolution. A repeat cycle can contain several periods.
     let positions: number[] | undefined;
     if (spec.bysetpos?.length) {
       if (spec.bysetpos.some(pos => !Number.isSafeInteger(pos) || !pos)) return null;
       const slots = hours.length * minutes.length * seconds.length;
-      const size = weekly ? days.length * slots : slots;
-      const selected = [...new Set(spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
+      const size = weekly ? offsets.length * slots : slots;
+      positions = [...new Set(spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
         .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
-      if (!selected.length) return null;
-      positions = weekly ? selected : days.flatMap((_, day) => selected.map(rank => day * slots + rank));
+      if (!positions.length) return null;
     }
-    const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, weekly, filter } : undefined;
-    const source = new PeriodicCountSource(origin, cycle, days, hours, minutes, seconds, start, BigInt(count!), positions, calendar);
-    return source.months && !source.months.reachable ? null : source;
+    const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit, startOfDay, filter } : undefined;
+    const source = new PeriodicCountSource(origin, cycle, offsets, hours, minutes, seconds, start, BigInt(count!), positions, calendar);
+    if (source.months && !source.months.reachable) return null;
+    if (hourly) {
+      // Preserve traversal's range errors if COUNT could reach a partial
+      // hour. Leave room for a shifted date and the cursor lookahead.
+      // At most two nominal slots can merge into one instant.
+      const safeEnd = nominalEnd - 2n * DAY;
+      const required = 2 * Number(source.end);
+      const fits = source.months ? source.months.hasAtLeast(safeEnd, required)
+        : Number(source.nominalRank(safeEnd)) >= required;
+      if (!fits) return null;
+    }
+    return source;
   }
 
   private readonly zone?: CalendarZoneIndex;
   private readonly months?: DailyMonthIndex;
   private readonly slots: number;
+  private readonly selectedPerPeriod: number;
   private readonly cycleSize: bigint;
   private readonly first: bigint;
   private readonly end: bigint;
@@ -114,39 +138,43 @@ export class PeriodicCountSource implements SourceQuery {
   private constructor(
     private readonly origin: bigint,
     private readonly cycle: bigint,
-    private readonly days: bigint[],
+    private readonly offsets: bigint[],
     private readonly hours: number[],
     private readonly minutes: number[],
     private readonly seconds: number[],
     start: bigint,
     count: bigint,
     private readonly positions?: number[],
-    calendar?: { tzid: string; nominalEnd: bigint; weekly: boolean; filter?: DailyMonthFilter },
+    calendar?: { tzid: string; nominalEnd: bigint; unit?: bigint; startOfDay: bigint; filter?: DailyMonthFilter },
   ) {
     this.slots = hours.length * minutes.length * seconds.length;
-    // With one clock time the per-day offsets are already the entire
+    // With one clock time the period offsets are already the entire
     // pattern. Fold that time into each offset once for repeated lookups.
     if (this.slots === 1) {
       const time = BigInt(hours[0]! * 3600 + minutes[0]! * 60 + seconds[0]!) * SECOND;
-      this.days = days.map(day => day + time);
+      this.offsets = offsets.map(offset => offset + time);
     }
-    this.cycleSize = BigInt(positions?.length ?? days.length * this.slots);
+    // Weekly positions span the whole cycle. Reuse one selection for
+    // every other period, even on dense hourly grids.
+    this.selectedPerPeriod = positions && calendar?.unit ? positions.length : 0;
+    this.cycleSize = BigInt(this.selectedPerPeriod ? offsets.length * this.selectedPerPeriod
+      : positions?.length ?? offsets.length * this.slots);
     if (calendar) {
       // Even at one slot per second all ranks in Temporal's range are safe integers.
       let limit = Number(this.nominalRank(calendar.nominalEnd));
-      if (!calendar.weekly && calendar.nominalEnd < MAX_INSTANT) {
-        // Earlier slots on the last reachable day have a same-day successor.
-        // If BYDAY excludes that day, all preceding days remain eligible.
-        limit = Math.max(limit, Number(this.nominalRank(calendar.nominalEnd + DAY)) - 1);
+      if (calendar.unit && calendar.nominalEnd < MAX_INSTANT) {
+        // Earlier slots on the last reachable period have a successor.
+        // If filters exclude that period, all previous slots remain eligible.
+        limit = Math.max(limit, Number(this.nominalRank(calendar.nominalEnd + calendar.unit)) - 1);
       }
       if (calendar.filter) {
-        this.months = new DailyMonthIndex(calendar.filter, origin, cycle, this.cycleSize,
+        this.months = new DailyMonthIndex(calendar.filter, calendar.startOfDay, cycle, this.cycleSize,
           stamp => this.nominalRank(stamp), rank => this.stampAt(rank), limit);
       }
       if (calendar.tzid !== 'UTC') {
         // A single month-day selector with one clock slot cannot collide
         // across months, even when a time zone skips a whole date.
-        const oncePerMonth = calendar.filter?.monthDays?.length === 1 && this.cycleSize === BigInt(days.length);
+        const oncePerMonth = calendar.unit === DAY && calendar.filter?.monthDays?.length === 1 && this.cycleSize === BigInt(offsets.length);
         this.zone = new CalendarZoneIndex(calendar.tzid, oncePerMonth || this.separated(), origin,
           (stamp, cap) => this.months ? this.months.rank(stamp, cap) : Number(this.nominalRank(stamp)),
           rank => {
@@ -180,13 +208,16 @@ export class PeriodicCountSource implements SourceQuery {
   }
 
   private offsetAt(rank: number): bigint {
-    rank = this.positions?.[rank] ?? rank;
-    if (this.slots === 1) return this.days[rank]!;
+    if (this.positions) {
+      const size = this.selectedPerPeriod;
+      rank = size ? Math.floor(rank / size) * this.slots + this.positions[rank % size]! : this.positions[rank]!;
+    }
+    if (this.slots === 1) return this.offsets[rank]!;
     const clock = rank % this.slots;
     const hour = this.hours[Math.floor(clock / (this.minutes.length * this.seconds.length))]!;
     const minute = this.minutes[Math.floor(clock / this.seconds.length) % this.minutes.length]!;
     const second = this.seconds[clock % this.seconds.length]!;
-    return this.days[Math.floor(rank / this.slots)]! + BigInt(hour * 3600 + minute * 60 + second) * SECOND;
+    return this.offsets[Math.floor(rank / this.slots)]! + BigInt(hour * 3600 + minute * 60 + second) * SECOND;
   }
 
   private firstIndex(stamp: bigint): bigint {

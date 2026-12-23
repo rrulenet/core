@@ -11,7 +11,7 @@ type Span = { start: number; end: number; total: number };
 type DayRange = { from: number; to: number };
 export type DailyMonthFilter = { months?: number[]; monthDays?: number[] };
 
-/** Filter a daily grid without restarting its interval or weekday phase. */
+/** Filter a daily or hourly grid without restarting its interval or weekday phase. */
 export class DailyMonthIndex {
   private readonly spans: Span[] = [];
   private readonly ranges: DayRange[][] = [];
@@ -34,7 +34,9 @@ export class DailyMonthIndex {
     // Even a per-second grid needs at most 146097 * 86400 slots per period.
     const days = Number(cycle / DAY % BigInt(GREGORIAN_DAYS));
     this.period = Number(cycleSize) * (GREGORIAN_DAYS / gcd(days, GREGORIAN_DAYS));
-    this.dailySlots = cycle === DAY ? Number(cycleSize) : 0;
+    // An hourly cycle starting mid-day can spill into the following date.
+    // In that case even a 24-hour cycle needs a rank lookup at midnight.
+    this.dailySlots = cycle === DAY && gridStamp(cycleSize - 1n) < origin + DAY ? Number(cycleSize) : 0;
     // The grid origin includes DTSTART's fractional second. Floor before 1970 too.
     this.originDay = Number(origin / DAY) - (origin % DAY < 0n ? 1 : 0);
   }
@@ -42,6 +44,18 @@ export class DailyMonthIndex {
   get reachable(): boolean {
     this.extend(this.period, 1);
     return this.size > 0;
+  }
+
+  // Whole Gregorian repeats reuse the same filtered grid. Stop as soon
+  // as their combined prefix guarantees enough slots for COUNT.
+  hasAtLeast(stamp: bigint, required: number): boolean {
+    const raw = Number(this.gridRank(stamp));
+    const cycles = Math.floor(raw / this.period);
+    if (cycles) {
+      this.extend(this.period, Math.ceil(required / cycles));
+      if (cycles * this.size >= required) return true;
+    }
+    return this.rank(stamp, required) >= required;
   }
 
   // Resolve negative days separately for each possible month length. Adjacent

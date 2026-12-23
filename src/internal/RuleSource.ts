@@ -1822,7 +1822,7 @@ class CalendarRuleSource implements SourceQuery {
       return this.calendarIndex = CalendarCountSource.from(spec, calendarPeriodDates);
     }
     if ((spec.freq === 'DAILY' && (spec.tzid !== 'UTC' || spec.bymonth?.length || spec.bymonthday?.length)) ||
-        (spec.freq === 'WEEKLY' && spec.tzid !== 'UTC')) {
+        ((spec.freq === 'WEEKLY' || spec.freq === 'HOURLY') && spec.tzid !== 'UTC')) {
       return this.calendarIndex = PeriodicCountSource.from(spec);
     }
     return this.calendarIndex = null;

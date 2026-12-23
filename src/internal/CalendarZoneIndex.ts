@@ -89,8 +89,11 @@ export class CalendarZoneIndex {
       const width = BigInt(this.next.offsetNanoseconds) - offset;
       if (width > 0n) {
         const from = transition + offset;
-        const start = this.rankAt(from);
         const removed = this.changes.at(-1)?.removed ?? 0;
+        // A zone's first forward transition can be centuries away. Bound
+        // calendar expansion, but check a batch of ranks so a stream does
+        // not have to probe the same transition for every occurrence.
+        const start = this.rankAt(from, limit + removed + 64);
         const first = start - removed;
         this.checkedRanks = first;
         if (first >= limit) return;

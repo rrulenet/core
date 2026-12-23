@@ -13,7 +13,7 @@ const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
 
 /** Rank weekly through secondly COUNT rules over a repeating grid of nominal slots. */
 export class PeriodicCountSource implements SourceQuery {
-  static from(spec: RuleSpec): PeriodicCountSource | null {
+  static from(spec: RuleSpec): PeriodicCountSource | ZonedDaySource | null {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
     const weekly = spec.freq === 'WEEKLY';
@@ -21,10 +21,12 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
+    if (count === undefined && (!zoned || subdaily)) return null;
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
-      if (weekly) return null;
+      // Monthly exclusions can change the positions within a week.
+      if (weekly && (count !== undefined || spec.bysetpos?.length || spec.bymonthday?.length)) return null;
       filter = {};
       if (spec.bymonth?.length) {
         if (!spec.bymonth.every((m): m is number =>
@@ -43,10 +45,10 @@ export class PeriodicCountSource implements SourceQuery {
     }
     // Keep the calendar engine's range checks for incomplete boundary periods.
     if ((zoned || filter || subdaily || spec.bysetpos?.length) &&
-        (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
+        (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || count === 0)) return null;
     if (dtstart.timeZoneId !== spec.tzid || dtstart.calendarId !== 'iso8601' ||
-        !Number.isSafeInteger(interval) || interval < 1 || !Number.isSafeInteger(count) || count! < 0 ||
-        spec.until || spec.rscale || spec.byeaster !== undefined ||
+        !Number.isSafeInteger(interval) || interval < 1 || (count !== undefined &&
+          (!Number.isSafeInteger(count) || count < 0 || spec.until)) || spec.rscale || spec.byeaster !== undefined ||
         spec.byyearday?.length || spec.byweekno?.length) return null;
 
     const [selectedHours, selectedMinutes, selectedSeconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
@@ -133,14 +135,16 @@ export class PeriodicCountSource implements SourceQuery {
         .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
       if (!positions.length) return null;
     }
+    const grid = new PeriodicGrid(origin, cycle, offsets, hours, minutes, seconds, weekly, positions);
+    if (count === undefined) return ZonedDaySource.from(spec, grid, filter);
     const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit, startOfDay, filter } : undefined;
-    const source = new PeriodicCountSource(origin, cycle, offsets, hours, minutes, seconds, start, BigInt(count!), weekly, positions, calendar);
+    const source = new PeriodicCountSource(grid, start, BigInt(count), calendar);
     if (!subdaily && source.months && !source.months.reachable) return null;
     if (!calendar && (subdaily || positions)) {
       // UTC slots are already instants. Check the requested last rank before
       // clipping it to Temporal's range, allowing for the next period cursor
       // at DTSTART's clock and every selected day of the final week.
-      const last = source.stampAt(source.first + BigInt(count!) - 1n);
+      const last = grid.stampAt(source.first + BigInt(count) - 1n);
       if (last + (weekly ? cycle + 7n * DAY : step + unit) > MAX_INSTANT) return null;
     } else if (subdaily) {
       // Preserve traversal's range errors if COUNT could reach a partial
@@ -149,7 +153,7 @@ export class PeriodicCountSource implements SourceQuery {
       const safeEnd = nominalEnd - 2n * DAY;
       const required = 2 * Number(source.end);
       const fits = source.months ? source.months.hasAtLeast(safeEnd, required)
-        : Number(source.nominalRank(safeEnd)) >= required;
+        : Number(grid.nominalRank(safeEnd)) >= required;
       if (!fits) return null;
     }
     return source;
@@ -157,127 +161,59 @@ export class PeriodicCountSource implements SourceQuery {
 
   private readonly zone?: CalendarZoneIndex;
   private readonly months?: DailyMonthIndex;
-  private readonly slots: number;
-  private readonly selectedPerPeriod: number;
-  private readonly cycleSize: bigint;
   private readonly first: bigint;
   private readonly end: bigint;
   private stampCache?: readonly bigint[];
 
   private constructor(
-    private readonly origin: bigint,
-    private readonly cycle: bigint,
-    private readonly offsets: bigint[] | SecondGrid,
-    private readonly hours: number[],
-    private readonly minutes: number[],
-    private readonly seconds: number[],
+    private readonly grid: PeriodicGrid,
     start: bigint,
     count: bigint,
-    weekly: boolean,
-    private readonly positions?: number[],
     calendar?: { tzid: string; nominalEnd: bigint; unit?: bigint; startOfDay: bigint; filter?: DailyMonthFilter },
   ) {
-    this.slots = hours.length * minutes.length * seconds.length;
-    // With one clock time the period offsets are already the entire
-    // pattern. Fold that time into each offset once for repeated lookups.
-    if (this.slots === 1 && Array.isArray(offsets)) {
-      const time = BigInt(hours[0]! * 3600 + minutes[0]! * 60 + seconds[0]!) * SECOND;
-      this.offsets = offsets.map(offset => offset + time);
-    }
-    // Weekly positions span the whole cycle. Reuse one selection for
-    // every other period, even on dense hourly grids.
-    this.selectedPerPeriod = positions && !weekly ? positions.length : 0;
-    this.cycleSize = BigInt(this.selectedPerPeriod ? offsets.length * this.selectedPerPeriod
-      : positions?.length ?? offsets.length * this.slots);
+    const { origin, cycle, cycleSize } = grid;
     if (calendar) {
       // Even at one slot per second all ranks in Temporal's range are safe integers.
-      let limit = Number(this.nominalRank(calendar.nominalEnd));
+      let limit = Number(grid.nominalRank(calendar.nominalEnd));
       if (calendar.unit && calendar.nominalEnd < MAX_INSTANT) {
         // Earlier slots on the last reachable period have a successor.
         // If filters exclude that period, all previous slots remain eligible.
-        limit = Math.max(limit, Number(this.nominalRank(calendar.nominalEnd + calendar.unit)) - 1);
+        limit = Math.max(limit, Number(grid.nominalRank(calendar.nominalEnd + calendar.unit)) - 1);
       }
       if (calendar.filter) {
-        this.months = new DailyMonthIndex(calendar.filter, calendar.startOfDay, cycle, this.cycleSize,
-          stamp => this.nominalRank(stamp), rank => this.stampAt(rank), limit);
+        this.months = new DailyMonthIndex(calendar.filter, calendar.startOfDay, cycle, cycleSize,
+          stamp => grid.nominalRank(stamp), rank => grid.stampAt(rank), limit);
       }
       if (calendar.tzid !== 'UTC') {
         // A single month-day selector with one clock slot cannot collide
         // across months, even when a time zone skips a whole date.
-        const oncePerMonth = calendar.unit === DAY && calendar.filter?.monthDays?.length === 1 && this.cycleSize === BigInt(offsets.length);
-        this.zone = new CalendarZoneIndex(calendar.tzid, oncePerMonth || this.separated(), origin,
-          (stamp, cap) => this.months ? this.months.rank(stamp, cap) : Number(this.nominalRank(stamp)),
+        const oncePerMonth = calendar.unit === DAY && calendar.filter?.monthDays?.length === 1 && cycleSize === BigInt(grid.offsetCount);
+        this.zone = new CalendarZoneIndex(calendar.tzid, oncePerMonth || grid.separated(), origin,
+          (stamp, cap) => this.months ? this.months.rank(stamp, cap) : Number(grid.nominalRank(stamp)),
           rank => {
             if (this.months) return this.months.stamp(rank);
             if (rank >= limit) throw new RangeError('Calendar occurrence is outside the Temporal range');
-            return this.stampAt(BigInt(rank));
+            return grid.stampAt(BigInt(rank));
           }, this.months ? undefined : cycle);
       }
       this.first = BigInt((this.zone ?? this.months!).rank(start, Infinity));
       this.end = this.first + count;
       return;
     }
-    this.first = this.nominalRank(start);
+    this.first = grid.nominalRank(start);
     const countEnd = this.first + count;
-    const timeEnd = this.nominalRank(MAX_INSTANT + 1n);
+    const timeEnd = grid.nominalRank(MAX_INSTANT + 1n);
     this.end = countEnd < timeEnd ? countEnd : timeEnd;
-  }
-
-  // Offsets are strictly less than a day in magnitude. Two slots at least
-  // 48 hours apart cannot swap order or collide, even across a skipped day.
-  private separated(): boolean {
-    if ((!this.positions && this.slots > 1) || this.cycle < 2n * DAY * this.cycleSize) return false;
-    const size = Number(this.cycleSize);
-    let previous = this.offsetAt(size - 1) - this.cycle;
-    for (let i = 0; i < size; i++) {
-      const current = this.offsetAt(i);
-      if (current - previous < 2n * DAY) return false;
-      previous = current;
-    }
-    return true;
-  }
-
-  private offsetAt(rank: number): bigint {
-    if (!Array.isArray(this.offsets)) return this.offsets.offsetAt(rank);
-    if (this.positions) {
-      const size = this.selectedPerPeriod;
-      rank = size ? Math.floor(rank / size) * this.slots + this.positions[rank % size]! : this.positions[rank]!;
-    }
-    if (this.slots === 1) return this.offsets[rank]!;
-    const clock = rank % this.slots;
-    const hour = this.hours[Math.floor(clock / (this.minutes.length * this.seconds.length))]!;
-    const minute = this.minutes[Math.floor(clock / this.seconds.length) % this.minutes.length]!;
-    const second = this.seconds[clock % this.seconds.length]!;
-    return this.offsets[Math.floor(rank / this.slots)]! + BigInt(hour * 3600 + minute * 60 + second) * SECOND;
   }
 
   private firstIndex(stamp: bigint): bigint {
     const index = this.zone ?? this.months;
-    return index ? BigInt(index.rank(stamp, Number(this.end))) : this.nominalRank(stamp);
-  }
-
-  private nominalRank(stamp: bigint): bigint {
-    const delta = stamp - this.origin;
-    if (delta <= 0n) return 0n;
-    const cycle = delta / this.cycle;
-    const remainder = delta % this.cycle;
-    if (!Array.isArray(this.offsets)) return cycle * this.cycleSize + BigInt(this.offsets.rankBefore(remainder));
-    let lo = 0, hi = Number(this.cycleSize);
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (this.offsetAt(mid) < remainder) lo = mid + 1;
-      else hi = mid;
-    }
-    return cycle * this.cycleSize + BigInt(lo);
-  }
-
-  private stampAt(index: bigint): bigint {
-    return this.origin + index / this.cycleSize * this.cycle + this.offsetAt(Number(index % this.cycleSize));
+    return index ? BigInt(index.rank(stamp, Number(this.end))) : this.grid.nominalRank(stamp);
   }
 
   private at(index: bigint): Temporal.ZonedDateTime {
     if (this.zone) return this.zone.at(Number(index));
-    const stamp = this.months ? this.months.stamp(Number(index)) : this.stampAt(index);
+    const stamp = this.months ? this.months.stamp(Number(index)) : this.grid.stampAt(index);
     return Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO('UTC');
   }
 
@@ -331,7 +267,7 @@ export class PeriodicCountSource implements SourceQuery {
     budget.spend(Number(this.end - this.first));
     if (this.stampCache) return this.stampCache;
     const stamps: bigint[] = [];
-    for (let index = this.first; index < this.end; index++) stamps.push(this.stampAt(index));
+    for (let index = this.first; index < this.end; index++) stamps.push(this.grid.stampAt(index));
     return this.stampCache = Object.freeze(stamps);
   }
 
@@ -340,5 +276,186 @@ export class PeriodicCountSource implements SourceQuery {
       budget.spend();
       yield this.at(index);
     }
+  }
+}
+
+/** Nominal wall-clock positions shared by counted and uncounted rules. */
+class PeriodicGrid {
+  private readonly slots: number;
+  private readonly selectedPerPeriod: number;
+  readonly cycleSize: bigint;
+
+  constructor(
+    readonly origin: bigint,
+    readonly cycle: bigint,
+    private readonly offsets: bigint[] | SecondGrid,
+    private readonly hours: number[],
+    private readonly minutes: number[],
+    private readonly seconds: number[],
+    weekly: boolean,
+    private readonly positions?: number[],
+  ) {
+    this.slots = hours.length * minutes.length * seconds.length;
+    // With one clock time the period offsets are already the entire
+    // pattern. Fold that time into each offset once for repeated lookups.
+    if (this.slots === 1 && Array.isArray(offsets)) {
+      const time = BigInt(hours[0]! * 3600 + minutes[0]! * 60 + seconds[0]!) * SECOND;
+      this.offsets = offsets.map(offset => offset + time);
+    }
+    // Weekly positions span the whole cycle. Reuse one selection for
+    // every other period, even on dense hourly grids.
+    this.selectedPerPeriod = positions && !weekly ? positions.length : 0;
+    this.cycleSize = BigInt(this.selectedPerPeriod ? offsets.length * this.selectedPerPeriod
+      : positions?.length ?? offsets.length * this.slots);
+  }
+
+  get offsetCount(): number { return this.offsets.length; }
+
+  // Offsets are strictly less than a day in magnitude. Two slots at least
+  // 48 hours apart cannot swap order or collide, even across a skipped day.
+  separated(): boolean {
+    if ((!this.positions && this.slots > 1) || this.cycle < 2n * DAY * this.cycleSize) return false;
+    const size = Number(this.cycleSize);
+    let previous = this.offsetAt(size - 1) - this.cycle;
+    for (let i = 0; i < size; i++) {
+      const current = this.offsetAt(i);
+      if (current - previous < 2n * DAY) return false;
+      previous = current;
+    }
+    return true;
+  }
+
+  private offsetAt(rank: number): bigint {
+    if (!Array.isArray(this.offsets)) return this.offsets.offsetAt(rank);
+    if (this.positions) {
+      const size = this.selectedPerPeriod;
+      rank = size ? Math.floor(rank / size) * this.slots + this.positions[rank % size]! : this.positions[rank]!;
+    }
+    if (this.slots === 1) return this.offsets[rank]!;
+    const clock = rank % this.slots;
+    const hour = this.hours[Math.floor(clock / (this.minutes.length * this.seconds.length))]!;
+    const minute = this.minutes[Math.floor(clock / this.seconds.length) % this.minutes.length]!;
+    const second = this.seconds[clock % this.seconds.length]!;
+    return this.offsets[Math.floor(rank / this.slots)]! + BigInt(hour * 3600 + minute * 60 + second) * SECOND;
+  }
+
+  nominalRank(stamp: bigint): bigint {
+    const delta = stamp - this.origin;
+    if (delta <= 0n) return 0n;
+    const cycle = delta / this.cycle;
+    const remainder = delta % this.cycle;
+    if (!Array.isArray(this.offsets)) return cycle * this.cycleSize + BigInt(this.offsets.rankBefore(remainder));
+    let lo = 0, hi = Number(this.cycleSize);
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (this.offsetAt(mid) < remainder) lo = mid + 1;
+      else hi = mid;
+    }
+    return cycle * this.cycleSize + BigInt(lo);
+  }
+
+  stampAt(index: bigint): bigint {
+    return this.origin + index / this.cycleSize * this.cycle + this.offsetAt(Number(index % this.cycleSize));
+  }
+}
+
+/** Directional queries on a local day or week grid without a COUNT prefix. */
+export class ZonedDaySource {
+  static from(spec: RuleSpec, grid: PeriodicGrid, filter?: DailyMonthFilter): ZonedDaySource | null {
+    // Leave room for the next selected period and the calendar cursor's
+    // lookahead. Month filters repeat after a whole Gregorian grid cycle.
+    const limit = MAX_INSTANT - 4n * DAY - grid.cycle * (filter ? 146098n : 2n);
+    if (spec.dtstart.epochNanoseconds > limit || (spec.until && spec.until.epochNanoseconds > limit)) return null;
+    const source = new ZonedDaySource(spec.tzid, spec.dtstart.epochNanoseconds, spec.until?.epochNanoseconds, grid, filter, limit);
+    if (filter && !source.monthIndex(0n).reachable) return null;
+    return source;
+  }
+
+  private local?: { from: bigint; zone: CalendarZoneIndex };
+
+  private constructor(
+    private readonly tzid: string,
+    private readonly start: bigint,
+    private readonly until: bigint | undefined,
+    private readonly grid: PeriodicGrid,
+    private readonly filter: DailyMonthFilter | undefined,
+    readonly limit: bigint,
+  ) {}
+
+  private monthIndex(shift: bigint): DailyMonthIndex {
+    const grid = this.grid;
+    return new DailyMonthIndex(this.filter!, grid.origin + shift, grid.cycle, grid.cycleSize,
+      stamp => grid.nominalRank(stamp - shift), rank => grid.stampAt(rank) + shift, Infinity);
+  }
+
+  private zoneAt(bound: bigint): CalendarZoneIndex {
+    // Removed duplicates before this neighborhood shift both ranks by
+    // the same amount. Only transitions near the query affect selection.
+    if (this.local && bound >= this.local.from && bound < this.local.from + 366n * DAY) return this.local.zone;
+    const { grid } = this;
+    const lower = bound - DAY;
+    let months: DailyMonthIndex | undefined;
+    if (this.filter) {
+      // Rebase by whole cycles to preserve INTERVAL and weekday phase.
+      // Extend backwards only until we have a predecessor for before().
+      const cycles = (lower - grid.origin) / grid.cycle;
+      for (let width = 1n; ; width *= 2n) {
+        const shift = cycles > width ? (cycles - width) * grid.cycle : 0n;
+        months = this.monthIndex(shift);
+        if (!shift || months.rank(lower) > 0) break;
+      }
+    }
+    const rankAt = (stamp: bigint, cap?: number) => months ? months.rank(stamp, cap) : Number(grid.nominalRank(stamp));
+    const stampAt = (rank: number) => months ? months.stamp(rank) : grid.stampAt(BigInt(rank));
+    // Include the predecessor even when the most recent slot is weeks
+    // away. Local offsets are strictly smaller than one day.
+    const previous = rankAt(lower) - 1;
+    const anchor = previous < 0 ? grid.origin : stampAt(previous);
+    const zone = new CalendarZoneIndex(this.tzid, false, anchor, rankAt, stampAt, months ? undefined : grid.cycle);
+    this.local = { from: bound, zone };
+    return zone;
+  }
+
+  after(bound: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
+    let lower = bound.epochNanoseconds + (inc ? 0n : 1n);
+    if (lower < this.start) lower = this.start;
+    if (this.until !== undefined && lower > this.until) return null;
+    const zone = this.zoneAt(lower);
+    const value = zone.at(zone.rank(lower, Infinity));
+    if (this.until !== undefined && value.epochNanoseconds > this.until) return null;
+    budget.spend();
+    return value;
+  }
+
+  before(bound: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
+    let upper = bound.epochNanoseconds - (inc ? 0n : 1n);
+    if (this.until !== undefined && upper > this.until) upper = this.until;
+    if (upper < this.start) return null;
+    const zone = this.zoneAt(upper);
+    const index = zone.rank(upper + 1n, Infinity) - 1;
+    if (index < 0) return null;
+    const value = zone.at(index);
+    if (value.epochNanoseconds < this.start) return null;
+    budget.spend();
+    return value;
+  }
+
+  *iterateWindow({ after, before, inc }: QueryWindow, budget: CandidateBudget): Generator<Temporal.ZonedDateTime> {
+    let lower = after.epochNanoseconds + (inc ? 0n : 1n);
+    if (lower < this.start) lower = this.start;
+    let upper = before ? before.epochNanoseconds - (inc ? 0n : 1n) : MAX_INSTANT;
+    if (this.until !== undefined && upper > this.until) upper = this.until;
+    if (lower > upper) return;
+    const zone = this.zoneAt(lower);
+    for (let index = zone.rank(lower, Infinity); ; index++) {
+      const value = zone.at(index);
+      if (value.epochNanoseconds > upper) return;
+      budget.spend();
+      yield value;
+    }
+  }
+
+  between(after: Temporal.Instant, before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+    return [...this.iterateWindow({ after, before, inc }, budget)];
   }
 }

@@ -5,7 +5,7 @@ import { isEmptyWindow, iterateWindowWithQueries } from './QueryWindow.ts';
 import { compareByInstant, dedupeByInstant, dedupeSortedByInstant } from './temporal.ts';
 import { CandidateBudget, RecurrenceSearchLimitError } from './SearchLimitError.ts';
 import { ElapsedSource } from './ElapsedSource.ts';
-import { PeriodicCountSource } from './PeriodicCountSource.ts';
+import { PeriodicCountSource, ZonedDaySource } from './PeriodicCountSource.ts';
 import { CalendarCountSource } from './CalendarCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
@@ -1791,7 +1791,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly elapsed?: ElapsedSource;
   private readonly elapsedLimit?: bigint;
   private readonly previewInRange: boolean = true;
-  private calendarIndex: CalendarCountSource | PeriodicCountSource | null | undefined;
+  private calendarIndex: CalendarCountSource | PeriodicCountSource | ZonedDaySource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
   private cache: Temporal.ZonedDateTime[] | null = null;
@@ -1833,14 +1833,28 @@ class CalendarRuleSource implements SourceQuery {
 
   // Construct the calendar index on first use. Once all() has populated
   // the complete COUNT cache, bounded queries can binary search it directly.
-  private get indexed(): CalendarCountSource | PeriodicCountSource | null {
+  private get indexed(): CalendarCountSource | PeriodicCountSource | ZonedDaySource | null {
     if (this.calendarIndex !== undefined) return this.calendarIndex;
     const spec = this.spec;
-    if (spec.count === undefined) return this.calendarIndex = null;
+    if (spec.count === undefined && (spec.tzid === 'UTC' || (spec.freq !== 'DAILY' && spec.freq !== 'WEEKLY'))) {
+      return this.calendarIndex = null;
+    }
     if (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') {
       return this.calendarIndex = CalendarCountSource.from(spec, calendarPeriodDates);
     }
     return this.calendarIndex = PeriodicCountSource.from(spec);
+  }
+
+  private queryIndex(bound: Temporal.Instant) {
+    const index = this.indexed;
+    if (index instanceof ZonedDaySource && bound.epochNanoseconds > index.limit) return null;
+    return index;
+  }
+
+  private get enumerationIndex() {
+    if (this.elapsed || this.spec.count === undefined) return this.elapsed;
+    const index = this.indexed;
+    return index instanceof ZonedDaySource ? null : index;
   }
 
   private at(index: number): Temporal.ZonedDateTime {
@@ -2033,7 +2047,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(this.cache.length);
       return this.cache;
     }
-    const ranked = this.elapsed ?? this.indexed;
+    const ranked = this.enumerationIndex;
     if (ranked && this.previewInRange) return this.cache = ranked.all(budget);
     const out: Temporal.ZonedDateTime[] = [];
     const limit = this.spec.count ?? (this.spec.until ? Infinity : OPEN_PREVIEW_SIZE);
@@ -2050,7 +2064,7 @@ class CalendarRuleSource implements SourceQuery {
       yield* this.iterateWindow({ after: this.spec.dtstart.toInstant(), before: upper, inc: true }, budget);
       return;
     }
-    const ranked = this.elapsed ?? this.indexed;
+    const ranked = this.enumerationIndex;
     if (ranked && !upper) {
       yield* ranked.iterate(budget);
       return;
@@ -2089,7 +2103,8 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(end - start);
       return this.cache.slice(start, end);
     }
-    if (this.indexed) return this.indexed.between(after, before, inc, budget);
+    const index = this.queryIndex(before);
+    if (index) return index.between(after, before, inc, budget);
     return [...this.iterateWindow(window, budget)];
   }
 
@@ -2113,8 +2128,13 @@ class CalendarRuleSource implements SourceQuery {
       }
       return;
     }
-    if (this.indexed) {
-      yield* this.indexed.iterateWindow({ after, before, inc }, budget);
+    const index = this.queryIndex(before ?? after);
+    if (index) {
+      if (!before && index instanceof ZonedDaySource && !this.spec.until) {
+        yield* iterateWindowWithQueries(this, { after, inc }, budget);
+        return;
+      }
+      yield* index.iterateWindow({ after, before, inc }, budget);
       return;
     }
     const lower = this.queryNominal(inc || !before ? after : after.add({ nanoseconds: 1 }), false);
@@ -2133,7 +2153,8 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend();
       return this.cache[this.cacheIndex(after, !inc)] ?? null;
     }
-    if (this.indexed) return this.indexed.after(after, inc, budget);
+    const index = this.queryIndex(after);
+    if (index) return index.after(after, inc, budget);
     const lower = this.queryNominal(after, false);
     const values = this.spec.count !== undefined ? this.iterate(budget) : this.values(budget, this.index(lower), undefined, lower);
     for (const value of values) {
@@ -2149,7 +2170,8 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend();
       return this.cache[this.cacheIndex(before, inc) - 1] ?? null;
     }
-    if (this.indexed) return this.indexed.before(before, inc, budget);
+    const index = this.queryIndex(before);
+    if (index) return index.before(before, inc, budget);
     if (!this.reachableClock || !this.hasPossibleYearlyPeriod()) return null;
     if (this.spec.count !== undefined) {
       let result: Temporal.ZonedDateTime | null = null;

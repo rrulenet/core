@@ -87,6 +87,22 @@ limits a later query or stream. Near the upper Temporal limit, open and
 `UNTIL` queries keep calendar traversal when advancing the cursor could
 exceed the representable range.
 
+In named time zones, open and `UNTIL` rules at daily and weekly
+frequencies can seek on the local calendar. The engine starts near the
+query, preserving the interval and weekday phase of `DTSTART`. It resolves
+skipped and repeated wall times before comparing instants with the query
+bounds and `UNTIL`. For example, a daily rule selecting 02:30 and 03:30
+in Chicago returns just one 03:30 on the spring transition date.
+Directional queries and window iterators charge one candidate per returned
+instant. Full enumeration and the open preview retain calendar traversal.
+
+These queries support plain `BYDAY`, clock selectors and `BYSETPOS`.
+Daily rules also support `BYMONTH` and signed `BYMONTHDAY`. Weekly rules
+can filter by `BYMONTH` alone or with weekday and clock selectors.
+Combining weekly `BYMONTH` with `BYSETPOS` requires the general search
+because a month boundary can change the positions within a week.
+Weekly `BYMONTHDAY` also retains the general search.
+
 Eligible ISO rules with a positive `COUNT` also support direct access
 at all seven frequencies in UTC or a named time zone.
 Filtered UTC rules from weekly through secondly rank matching slots
@@ -126,7 +142,7 @@ The index grows on demand until the requested boundary, the count limit
 or the first repeat of the grid in the Gregorian calendar. Weekly rules use
 `WKST` and `INTERVAL` to locate the week. `BYSETPOS` selects from each full
 local day or week before the engine clips the first period at `DTSTART`.
-Weekly rules with `BYMONTH` or `BYMONTHDAY` use the general search.
+Weekly rules with `COUNT` and either `BYMONTH` or `BYMONTHDAY` use the general search.
 
 Monthly and yearly rules use arithmetic when each period has the same
 number of matches. Otherwise the engine indexes counts for at most

@@ -1852,8 +1852,10 @@ class CalendarRuleSource implements SourceQuery {
     // At either Temporal extreme a weekly month query can fail when its
     // bound is projected onto the local calendar, even after COUNT ends.
     if (this.spec.freq === 'WEEKLY' &&
-        (this.spec.bymonthday?.length || (this.spec.count !== undefined && this.spec.bymonth?.length)) &&
-        (bound.epochNanoseconds > MAX_WITH_OFFSET || lower.epochNanoseconds < -MAX_WITH_OFFSET)) return null;
+        (bound.epochNanoseconds > MAX_WITH_OFFSET || lower.epochNanoseconds < -MAX_WITH_OFFSET)) {
+      const { bymonthday, bymonth, count, bysetpos } = this.spec;
+      if (bymonthday?.length || (bymonth?.length && (count !== undefined || bysetpos?.length))) return null;
+    }
     return index;
   }
 

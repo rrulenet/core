@@ -100,14 +100,13 @@ These queries support plain `BYDAY`, clock selectors and `BYSETPOS`.
 Daily rules also support `BYMONTH` and signed `BYMONTHDAY`. Weekly rules
 can filter by `BYMONTH` alone or with weekday and clock selectors.
 
-In UTC and named zones, open and `UNTIL` weekly rules with `BYMONTHDAY`
-can seek directly, including negative days and combinations with `BYMONTH`
-and `BYSETPOS`. The engine starts near the query and looks back for a
-predecessor when needed. For example, with `BYMONTH=2;BYMONTHDAY=29`,
-the matches on either side of 2100 are in 2096 and 2104. The open preview
-and full enumeration still use calendar traversal. Without `BYMONTHDAY`,
-weekly `BYMONTH` combined with `BYSETPOS` retains the general search for
-open and `UNTIL` rules.
+In UTC and named zones, open and `UNTIL` weekly rules can seek directly
+with signed `BYMONTHDAY` or with `BYMONTH` and `BYSETPOS` together.
+All three selectors can be combined. The engine starts near the query
+and looks back for a predecessor when needed. For example, with
+`BYMONTH=2;BYMONTHDAY=29`, the matches on either side of 2100 are in
+2096 and 2104. The open preview and full enumeration still use calendar
+traversal.
 
 Eligible ISO rules with a positive `COUNT` also support direct access
 at all seven frequencies in UTC or a named time zone.
@@ -158,9 +157,10 @@ The engine filters each nominal date before applying `BYSETPOS`
 to the remaining clock slots of that week. For example, if a week spans
 January and February, `BYDAY=MO,WE,FR;BYMONTH=1;BYSETPOS=-1` selects
 Wednesday when Friday falls in February and Wednesday is still in January.
-If both months are selected, Friday is the last match. The engine clips
-the first period at `DTSTART` after selecting positions and counts each
-resolved instant once.
+If both months are selected, Friday is the last match. The engine applies
+`DTSTART` and inclusive `UNTIL` after selecting positions. An `UNTIL`
+on Thursday excludes that Friday without promoting Wednesday. Each
+resolved instant counts once.
 
 Monthly and yearly rules use arithmetic when each period has the same
 number of matches. Otherwise the engine indexes counts for at most

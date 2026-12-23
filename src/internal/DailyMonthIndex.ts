@@ -1,8 +1,8 @@
 const DAY = 86_400_000_000_000n;
-const MINUTE = 60_000_000_000n;
+const SECOND = 1_000_000_000n;
 const DAY_MS = 86_400_000;
 const GREGORIAN_DAYS = 146_097;
-const GREGORIAN_MINUTES = GREGORIAN_DAYS * 1440;
+const GREGORIAN_SECONDS = GREGORIAN_DAYS * 86_400;
 
 function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
@@ -33,9 +33,9 @@ export class DailyMonthIndex {
     private readonly gridLimit: number,
   ) {
     // Match whole Gregorian cycles without expanding subdaily grids to
-    // full days. The smallest possible grid period is one minute.
-    const minutes = Number(cycle / MINUTE % BigInt(GREGORIAN_MINUTES));
-    this.period = Number(cycleSize) * (GREGORIAN_MINUTES / gcd(minutes, GREGORIAN_MINUTES));
+    // full days. The smallest possible grid period is one second.
+    const seconds = Number(cycle / SECOND % BigInt(GREGORIAN_SECONDS));
+    this.period = Number(cycleSize) * (GREGORIAN_SECONDS / gcd(seconds, GREGORIAN_SECONDS));
     // A subdaily cycle starting mid-day can spill into the following date.
     // In that case even a 24-hour cycle needs a rank lookup at midnight.
     this.dailySlots = cycle === DAY && gridStamp(cycleSize - 1n) < origin + DAY ? Number(cycleSize) : 0;

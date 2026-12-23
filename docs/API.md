@@ -76,8 +76,8 @@ month/year expansion retains its separately bounded search implementation.
 The engine can seek directly to an occurrence without spending the query
 budget on earlier matches. This applies to eligible ISO rules with a
 positive `COUNT` at daily, weekly, monthly and yearly frequencies in UTC
-or a named time zone. It also covers hourly and minutely rules in named
-time zones and unfiltered hourly and minutely rules in UTC.
+or a named time zone. It also covers hourly, minutely and secondly rules
+in named time zones and unfiltered subdaily rules in UTC.
 
 Hourly rules in named zones advance by `INTERVAL` local hours from
 `DTSTART`. Plain `BYDAY` and `BYHOUR` filter the reachable hours.
@@ -91,11 +91,18 @@ the reachable minutes alongside `BYHOUR` and plain `BYDAY`. Only
 `BYSECOND` expands each minute, and `BYSETPOS` ranks its distinct seconds.
 For example, a seven-minute interval starting at 09:54 reaches 10:01
 and 10:08. A `BYMINUTE=0,1` filter keeps 10:01 and does not add 10:00.
-Ordinal weekdays in hourly and minutely rules use the general search.
+
+Secondly rules advance by `INTERVAL` local seconds and preserve the
+fractional second of `DTSTART`. All three clock selectors filter the
+reachable seconds. For example, a seven-second interval starting at
+09:59:54 reaches 10:00:01 and 10:00:08. With `BYSECOND=0,1`, only
+10:00:01 qualifies among those times. Each qualifying period has one
+slot, so `BYSETPOS=1,-1` selects it once. Ordinal weekdays in subdaily
+rules use the general search.
 
 Daily rules apply `INTERVAL` from the local start date, then filter the
 reachable weekdays with `BYDAY`. With `BYMONTH`, `BYMONTHDAY` or both,
-the daily and named-zone hourly and minutely indexes keep ranges of
+the daily and named-zone subdaily indexes keep ranges of
 matching slots by local month. Negative month days count back from the
 last day of that month. Missing days are skipped and overlapping selectors
 such as `31,-1` select the same date only once. Skipping dates preserves
@@ -113,7 +120,7 @@ yearly periods. Annual `BYSETPOS` ranks the complete local calendar year
 before time zone resolution and clipping at `DTSTART`. Signed `BYYEARDAY`
 values use the actual year length. `BYWEEKNO` can include dates from
 neighboring week years.
-Minutely, hourly and annual rules that could require an out-of-range
+Subdaily and annual rules that could require an out-of-range
 calendar cursor retain the general traversal.
 
 For local times that may coincide after a forward clock change, the engine

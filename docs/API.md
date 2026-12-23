@@ -73,9 +73,10 @@ root and `/engine`), with code `RECURRENCE_SEARCH_LIMIT`. Do not interpret that
 error as proof that a schedule has no further occurrences. Dedicated RSCALE
 month/year expansion retains its separately bounded search implementation.
 
-For ISO daily, weekly and monthly rules with a positive `COUNT` in UTC or
-a named time zone, the engine can seek directly to an occurrence without
-spending the query budget on earlier matches. Daily rules apply `INTERVAL`
+The engine can seek directly to an occurrence without spending the query
+budget on earlier matches. This applies to eligible ISO rules with a
+positive `COUNT` at daily, weekly and monthly frequencies in UTC or a
+named time zone, and at yearly frequency in UTC. Daily rules apply `INTERVAL`
 from the local start date, then filter the reachable weekdays with `BYDAY`.
 With `BYMONTH`, `BYMONTHDAY` or both, the daily index keeps ranges of
 matching slots by local month. Negative month days count back from the
@@ -88,14 +89,21 @@ or the first repeat of the grid in the Gregorian calendar. Weekly rules use
 local day or week before the engine clips the first period at `DTSTART`.
 Weekly rules with `BYMONTH` or `BYMONTHDAY` use the general search.
 
-For monthly rules whose number of matches varies, the engine indexes nominal
-month counts over at most one 400-year Gregorian cycle. For local times
-that may coincide after a forward clock change, it also
+Monthly and yearly rules use arithmetic when each period has the same
+number of matches. Otherwise the engine indexes counts for at most
+`4800 / gcd(4800, INTERVAL)` monthly periods or `400 / gcd(400, INTERVAL)`
+yearly periods. Annual `BYSETPOS` ranks the complete calendar year
+before clipping at `DTSTART`. Signed `BYYEARDAY` values use the actual
+year length. `BYWEEKNO` can include dates from neighboring week years.
+Annual rules that could require an out-of-range calendar cursor retain
+the general traversal.
+
+For local times that may coincide after a forward clock change, the engine
 checks zone transitions as needed and counts each resolved instant once.
 The first lookup can therefore depend on the number of intervening
 transitions. The budget still applies to every result returned. RSCALE,
-SKIP, week numbers, year days, Easter offsets and unreachable selectors
-use the general search.
+SKIP, Easter offsets and unreachable selectors use the general search.
+Week numbers and year days are indexed only for yearly UTC rules.
 
 Directional set queries search relative to their boundary instead of using the
 finite `all()` preview. Streaming filters and directional set searches also

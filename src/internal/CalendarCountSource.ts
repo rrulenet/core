@@ -8,15 +8,22 @@ const BASE_YEAR = 2000;
 const CYCLE_DAYS = 146_097;
 const DAY_MS = 86_400_000;
 const SECOND = 1_000_000_000n;
-const LAST_MONTH = 275760 * 12 + 8;
+const LAST_YEAR = 275760;
+const LAST_MONTH = LAST_YEAR * 12 + 8;
 
-type MonthDates = (cursor: Temporal.ZonedDateTime, spec: RuleSpec) => Temporal.ZonedDateTime[];
+type PeriodDates = (cursor: Temporal.ZonedDateTime, spec: RuleSpec) => Temporal.ZonedDateTime[];
 type Layout = { days: number[]; positions?: number[]; size: number };
 const EMPTY: Layout = { days: [], size: 0 };
 
 function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
   return a;
+}
+
+// BYYEARDAY and BYSETPOS both use signed, one-based positions.
+function ranks(values: number[], size: number): number[] {
+  return [...new Set(values.map(pos => pos > 0 ? pos - 1 : size + pos))]
+    .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
 }
 
 // A single selected month day or weekday stays well separated across months.
@@ -33,28 +40,39 @@ function separated(spec: RuleSpec, slots: number): boolean {
   return !!singlePosition && weekdays.every(d => !d.ordinal);
 }
 
-// The number of selected slots is independent of the month in these cases.
+// The number of selected slots is independent of the period in these cases.
 // Plain weekdays occur at least four times, so their two endpoints are distinct.
 function constantSize(spec: RuleSpec): boolean {
-  if (spec.bymonth?.length) return false;
+  const yearly = spec.freq === 'YEARLY';
+  if (spec.byweekno?.length || spec.byyearday?.length || (!yearly && spec.bymonth?.length)) return false;
   const days = spec.bymonthday, weekdays = spec.byweekday;
   if (!weekdays?.length) {
+    if (yearly && !days?.length && !spec.bymonth?.length) return spec.dtstart.month !== 2 || spec.dtstart.day !== 29;
     return days?.length ? days.length === 1 && Math.abs(days[0]!) <= 28 : spec.dtstart.day <= 28;
   }
   if (days?.length) return false;
-  if (weekdays.length === 1 && weekdays[0]!.ordinal && Math.abs(weekdays[0]!.ordinal) <= 4) return true;
+  const guaranteed = yearly && !spec.bymonth?.length ? 52 : 4;
+  if (weekdays.length === 1 && weekdays[0]!.ordinal && Math.abs(weekdays[0]!.ordinal) <= guaranteed) return true;
   return !!spec.bysetpos?.length && spec.bysetpos.every(pos => Math.abs(pos) === 1) &&
     weekdays.every(day => !day.ordinal);
 }
 
-/** Rank nominal monthly slots first, then account for timezone resolution. */
-export class MonthlyCountSource implements SourceQuery {
-  static from(spec: RuleSpec, dates: MonthDates): MonthlyCountSource | null {
-    if (spec.freq !== 'MONTHLY' || spec.count === undefined || !Number.isSafeInteger(spec.count) || spec.count <= 0 ||
+/** Rank whole calendar periods, then resolve local times for zoned monthly rules. */
+export class CalendarCountSource implements SourceQuery {
+  static from(spec: RuleSpec, dates: PeriodDates): CalendarCountSource | null {
+    if (spec.freq === 'YEARLY') {
+      if (spec.tzid !== 'UTC' || !Number.isSafeInteger(spec.interval * 12) ||
+          spec.bymonth?.some(m => typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > 12) ||
+          spec.byyearday?.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 366) ||
+          spec.byweekno?.some(w => !Number.isInteger(w) || !w || Math.abs(w) > 53) ||
+          (spec.byweekno?.length && (spec.dtstart.year <= -271820 ||
+            !Number.isInteger(spec.wkst) || spec.wkst < 0 || spec.wkst > 6))) return null;
+    } else if (spec.freq !== 'MONTHLY' || spec.byyearday?.length || spec.byweekno?.length) return null;
+    if (spec.count === undefined || !Number.isSafeInteger(spec.count) || spec.count <= 0 ||
         spec.tzid !== spec.dtstart.timeZoneId || spec.dtstart.calendarId !== 'iso8601' ||
-        spec.dtstart.year >= 275760 || (spec.tzid !== 'UTC' && spec.dtstart.year <= -271821) ||
+        spec.dtstart.year >= LAST_YEAR || (spec.tzid !== 'UTC' && spec.dtstart.year <= -271821) ||
         !Number.isSafeInteger(spec.interval) || spec.interval < 1 || spec.until || spec.rscale || spec.skip ||
-        spec.byeaster !== undefined || spec.byyearday?.length || spec.byweekno?.length ||
+        spec.byeaster !== undefined ||
         spec.byweekday?.some(d => !Number.isInteger(d.weekday) || d.weekday < 0 || d.weekday > 6 ||
           (d.ordinal !== undefined && !Number.isInteger(d.ordinal))) ||
         spec.bymonthday?.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 31) ||
@@ -65,13 +83,28 @@ export class MonthlyCountSource implements SourceQuery {
       .map(values => [...new Set(values)].sort((a, b) => a - b));
     if (clock.some((list, i) => !list.length ||
       list.some(n => !Number.isInteger(n) || n < 0 || n >= (i === 0 ? 24 : 60)))) return null;
-    const source = new MonthlyCountSource(spec, dates, clock[0]!, clock[1]!, clock[2]!);
+    const source = new CalendarCountSource(spec, dates, clock[0]!, clock[1]!, clock[2]!);
     // Keep the general search-limit contract for unreachable selectors.
-    return source.locate(0) ? source : null;
+    if (!source.locate(0)) return null;
+    // The iterator advances one cursor before yielding the last slot of a
+    // year. Numbered weeks can also inspect the following week year. Keep
+    // traversal's range checks if COUNT could reach a partial period.
+    if (source.yearly) {
+      const lastCursor = LAST_YEAR - (spec.byweekno?.length ? 1 : 0);
+      const safePeriods = Math.floor((lastCursor - dtstart.year) / spec.interval);
+      // Each reachable cycle contributes at least one result. Only the
+      // first cycle can lose slots to DTSTART clipping.
+      if (safePeriods < (spec.count + 1) * source.cycle &&
+          source.preceding(safePeriods, source.end) < source.end) return null;
+    }
+    return source;
   }
 
   private readonly zone?: CalendarZoneIndex;
+  private readonly yearly: boolean;
+  private readonly yearDays?: number[];
   private readonly origin: number;
+  private readonly step: number;
   private readonly cycle: number;
   private readonly slots: number;
   private readonly fraction: bigint;
@@ -82,17 +115,22 @@ export class MonthlyCountSource implements SourceQuery {
   private readonly prefix = [0];
 
   private constructor(
-    private readonly spec: RuleSpec, private readonly dates: MonthDates,
+    private readonly spec: RuleSpec, private readonly dates: PeriodDates,
     private readonly hours: number[], private readonly minutes: number[], private readonly seconds: number[],
   ) {
     const start = spec.dtstart;
-    this.origin = start.year * 12 + start.month - 1;
-    this.cycle = CYCLE_MONTHS / gcd(CYCLE_MONTHS, spec.interval);
+    // Both frequencies use absolute months. An annual period starts in January.
+    this.yearly = spec.freq === 'YEARLY';
+    if (spec.byyearday?.length && !spec.byweekno?.length && !spec.bymonth?.length &&
+        !spec.bymonthday?.length && !spec.byweekday?.length) this.yearDays = spec.byyearday;
+    this.origin = start.year * 12 + (this.yearly ? 0 : start.month - 1);
+    this.step = this.yearly ? spec.interval * 12 : spec.interval;
+    this.cycle = CYCLE_MONTHS / gcd(CYCLE_MONTHS, this.step);
     this.slots = hours.length * minutes.length * seconds.length;
     this.fraction = BigInt(start.millisecond * 1_000_000 + start.microsecond * 1000 + start.nanosecond);
     const layout = this.layout(0);
     if (constantSize(spec)) this.fixed = layout.size;
-    // Rank BYSETPOS over the complete first month before excluding early slots.
+    // Rank BYSETPOS over the complete first period before excluding early slots.
     if (spec.tzid === 'UTC') {
       this.first = this.boundary(layout, this.origin, start.epochNanoseconds);
     } else {
@@ -109,26 +147,35 @@ export class MonthlyCountSource implements SourceQuery {
   }
 
   private layout(period: number): Layout {
-    const phase = this.phase(this.origin + period * (this.spec.interval % CYCLE_MONTHS));
+    const phase = this.phase(this.origin + period * (this.step % CYCLE_MONTHS));
     const month = phase % 12 + 1;
-    if (this.spec.bymonth?.length && !this.spec.bymonth.includes(month)) return EMPTY;
+    if (!this.yearly && this.spec.bymonth?.length && !this.spec.bymonth.includes(month)) return EMPTY;
     const first = Date.UTC(BASE_YEAR, phase, 1) / DAY_MS;
-    const length = Date.UTC(BASE_YEAR, phase + 1, 1) / DAY_MS - first;
-    const key = (length - 28) * 7 + first % 7;
+    const next = Date.UTC(BASE_YEAR, phase + (this.yearly ? 12 : 1), 1) / DAY_MS;
+    const length = next - first;
+    let key = (length - (this.yearly ? 365 : 28)) * 7 + (this.yearDays ? 0 : first % 7);
+    if (this.spec.byweekno?.length) {
+      // January and December dates can belong to a neighboring week year.
+      // Its length matters for week 53 and negative week numbers.
+      if (first - Date.UTC(BASE_YEAR, phase - 12, 1) / DAY_MS === 366) key += 14;
+      if (Date.UTC(BASE_YEAR, phase + 24, 1) / DAY_MS - next === 366) key += 28;
+    }
     const cached = this.layouts[key];
     if (cached) return cached;
 
-    // Reuse the engine's day selection. Each month length and starting weekday
-    // needs just one expansion, even for ordinal or overlapping selectors.
-    const cursor = Temporal.ZonedDateTime.from({
-      year: BASE_YEAR + Math.floor(phase / 12), month, day: 1, timeZone: 'UTC',
-    });
-    const days = this.dates(cursor, this.spec).map(date => date.day - 1);
+    // Standalone year days depend only on leap status. Other selectors
+    // reuse the calendar engine once per distinct calendar shape.
+    let days: number[];
+    if (this.yearDays) {
+      days = ranks(this.yearDays, length);
+    } else {
+      const cursor = Temporal.ZonedDateTime.from({
+        year: BASE_YEAR + Math.floor(phase / 12), month, day: 1, timeZone: 'UTC',
+      });
+      days = this.dates(cursor, this.spec).map(date => (this.yearly ? date.dayOfYear : date.day) - 1);
+    }
     const size = days.length * this.slots;
-    const positions = this.spec.bysetpos?.length
-      ? [...new Set(this.spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
-        .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b)
-      : undefined;
+    const positions = this.spec.bysetpos?.length ? ranks(this.spec.bysetpos, size) : undefined;
     return this.layouts[key] = { days, positions, size: positions?.length ?? size };
   }
 
@@ -149,18 +196,21 @@ export class MonthlyCountSource implements SourceQuery {
   }
 
   private boundary(layout: Layout, month: number, stamp: bigint): number {
-    // At most 31 days of nanoseconds, exactly representable as a JS number.
-    const delta = Number(stamp - this.monthStart(month));
+    // A year in nanoseconds exceeds Number.MAX_SAFE_INTEGER. All slots
+    // share DTSTART's fraction, so round the boundary up to a whole second.
+    const delta = stamp - this.monthStart(month);
+    if (delta <= 0n) return 0;
+    const threshold = Number((delta - 1n) / SECOND) + 1;
     let lo = 0, hi = layout.size;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
-      if (this.offset(layout, mid) * 1_000_000_000 < delta) lo = mid + 1;
+      if (this.offset(layout, mid) < threshold) lo = mid + 1;
       else hi = mid;
     }
     return lo;
   }
 
-  // Grow only to the requested month or rank, never beyond one interval cycle.
+  // Grow only to the requested period or rank, never beyond one interval cycle.
   private extend(periods: number, rank: number): void {
     const stop = Math.min(periods, this.cycle);
     while (this.prefix.length - 1 < stop && this.prefix[this.prefix.length - 1]! <= rank) {
@@ -187,12 +237,12 @@ export class MonthlyCountSource implements SourceQuery {
 
   private nominalRank(stamp: bigint, limit = Infinity, ms = Temporal.Instant.fromEpochNanoseconds(stamp).epochMilliseconds): number {
     const date = new Date(ms);
-    const month = date.getUTCFullYear() * 12 + date.getUTCMonth();
+    const month = date.getUTCFullYear() * 12 + (this.yearly ? 0 : date.getUTCMonth());
     const delta = month - this.origin;
     if (delta < 0) return 0;
-    const period = Math.ceil(delta / this.spec.interval);
+    const period = Math.ceil(delta / this.step);
     let rank = this.preceding(period, limit);
-    if (rank < limit && delta % this.spec.interval === 0) {
+    if (rank < limit && delta % this.step === 0) {
       rank += this.boundary(this.layout(period), month, stamp);
     }
     return Math.min(rank, limit);
@@ -219,7 +269,7 @@ export class MonthlyCountSource implements SourceQuery {
 
   private nominalStamp(rank: number): bigint {
     const { period, index } = this.locate(rank)!;
-    const month = this.origin + period * this.spec.interval;
+    const month = this.origin + period * this.step;
     if (month > LAST_MONTH) throw new RangeError('Monthly occurrence is outside the Temporal range');
     return this.monthStart(month) + BigInt(this.offset(this.layout(period), index)) * SECOND;
   }
@@ -235,8 +285,8 @@ export class MonthlyCountSource implements SourceQuery {
     for (let rank = start; rank < end;) {
       const location = this.locate(rank);
       if (!location) return;
-      const month = this.origin + location.period * this.spec.interval;
-      if (month > LAST_MONTH) throw new RangeError('Monthly occurrence is outside the Temporal range');
+      const month = this.origin + location.period * this.step;
+      if (month > LAST_MONTH) throw new RangeError('Calendar occurrence is outside the Temporal range');
       const layout = this.layout(location.period);
       const base = this.monthStart(month);
       for (let i = location.index; i < layout.size && rank < end; i++, rank++) {

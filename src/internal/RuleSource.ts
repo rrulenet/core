@@ -1787,7 +1787,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly origin: Temporal.ZonedDateTime;
   private readonly unit: 'years' | 'months' | 'weeks' | 'days' | 'hours' | 'minutes' | 'seconds';
   private readonly subdaily: boolean;
-  private readonly reachableClock: boolean;
+  private clockReachable?: boolean;
   private readonly monthShift: -1 | 0 | 1;
   private readonly elapsed?: ElapsedSource;
   private readonly elapsedLimit?: bigint;
@@ -1802,7 +1802,6 @@ class CalendarRuleSource implements SourceQuery {
     this.unit = ({ YEARLY: 'years', MONTHLY: 'months', WEEKLY: 'weeks', DAILY: 'days',
       HOURLY: 'hours', MINUTELY: 'minutes', SECONDLY: 'seconds' } as const)[spec.freq];
     this.subdaily = ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq);
-    this.reachableClock = hasReachableClock(spec);
     const days = spec.freq === 'MONTHLY' && gregorianSkipDays(spec);
     this.monthShift = days && spec.skip === 'FORWARD' && days.some(day => day > 28) ? 1
       : days && spec.skip === 'BACKWARD' && days.some(day => day < -28) ? -1 : 0;
@@ -1825,6 +1824,12 @@ class CalendarRuleSource implements SourceQuery {
     }
     this.elapsed = new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${step}S`,
       count: spec.count, until: spec.until?.toInstant(), tzid: spec.tzid });
+  }
+
+  // Only traversal needs this check. Indexed queries already know which
+  // clock slots are reachable and can skip scanning up to 86,400 steps.
+  private get reachableClock(): boolean {
+    return this.clockReachable ??= hasReachableClock(this.spec);
   }
 
   private elapsedAt(bound: Temporal.Instant): ElapsedSource | undefined {

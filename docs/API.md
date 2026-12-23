@@ -109,16 +109,23 @@ selects from its distinct seconds before clipping to the rule bounds.
 For example, a seven-minute interval starting at 23:54:15 with
 `BYMINUTE=54,1,15;BYSECOND=5,45` yields 23:54:45, 00:01:05, 00:01:45
 and 00:15:05. The minute filter skips 00:08 without restarting the interval.
-Filtered hourly and minutely rules in named zones still use calendar
-traversal without `COUNT`.
+
+Filtered ISO `SECONDLY` rules in UTC also support direct queries when
+open or limited by `UNTIL`. `BYDAY`, `BYHOUR`, `BYMINUTE` and `BYSECOND`
+filter the seconds reachable from `DTSTART`. Each surviving period has
+one slot, so `BYSETPOS=1,-1` selects it once. A seven-second interval
+starting at 23:59:54 with `BYSECOND=1,15` reaches 00:00:01 and 00:00:15.
+The fractional second of `DTSTART` is preserved across date boundaries.
+Filtered subdaily rules in named zones still use calendar traversal
+without `COUNT`.
 
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or
 `BYMONTHDAY`, the engine indexes dates near the query and looks back for
-a predecessor when needed. If a full repeat of the interval and calendar
-filters would exceed the Temporal range, the engine keeps calendar
-traversal. For example, with `BYMONTH=2;BYMONTHDAY=29`,
+a predecessor when needed. For example, with `BYMONTH=2;BYMONTHDAY=29`,
 the matches on either side of 2100 are in 2096 and 2104.
+If a full repeat of the interval and calendar filters would exceed the
+Temporal range, the engine keeps calendar traversal.
 
 In named zones, the engine resolves skipped and repeated wall times
 before comparing instants with the query bounds and `UNTIL`. For example,

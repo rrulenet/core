@@ -10,6 +10,8 @@ import { CalendarCountSource } from './CalendarCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
 const timePartsCache = new WeakMap<RuleSpec, { hours?: number[]; minutes?: number[]; seconds?: number[] }>();
+const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
+const OPEN_PREVIEW_SIZE = 513;
 
 function matchesWeekday(date: Temporal.ZonedDateTime, weekday: number): boolean {
   return date.dayOfWeek === weekday + 1;
@@ -1786,7 +1788,9 @@ class CalendarRuleSource implements SourceQuery {
   private readonly subdaily: boolean;
   private readonly reachableClock: boolean;
   private readonly monthShift: -1 | 0 | 1;
-  private readonly elapsed: ElapsedSource | null;
+  private readonly elapsed?: ElapsedSource;
+  private readonly elapsedLimit?: bigint;
+  private readonly previewInRange: boolean = true;
   private calendarIndex: CalendarCountSource | PeriodicCountSource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
@@ -1802,14 +1806,29 @@ class CalendarRuleSource implements SourceQuery {
     this.monthShift = days && spec.skip === 'FORWARD' && days.some(day => day > 28) ? 1
       : days && spec.skip === 'BACKWARD' && days.some(day => day < -28) ? -1 : 0;
     const seconds = ({ WEEKLY: 604800, DAILY: 86400, HOURLY: 3600, MINUTELY: 60, SECONDLY: 1 } as Partial<Record<RuleSpec['freq'], number>>)[spec.freq];
-    // In UTC, these unfiltered calendar shapes have an exact fixed grid.
-    // COUNT can be ranked directly without visiting their complete history.
-    this.elapsed = spec.tzid === 'UTC' && spec.dtstart.calendarId === 'iso8601' && spec.count !== undefined && !spec.until && seconds &&
-      Number.isSafeInteger(seconds * spec.interval) && !spec.rscale && spec.byeaster === undefined &&
-      ![spec.byhour, spec.byminute, spec.bysecond, spec.bymonth, spec.bymonthday, spec.byyearday,
-        spec.byweekno, spec.byweekday, spec.bysetpos].some(values => values?.length)
-      ? new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${seconds * spec.interval}S`, count: spec.count, tzid: spec.tzid })
-      : null;
+    // With no selectors, even a multi-week UTC rule stays anchored to DTSTART.
+    if (!seconds || spec.tzid !== 'UTC' || spec.dtstart.timeZoneId !== 'UTC' || spec.dtstart.calendarId !== 'iso8601' ||
+        spec.rscale || spec.skip || spec.byeaster !== undefined || (spec.count !== undefined && spec.until) ||
+        !Number.isSafeInteger(spec.interval) || spec.interval < 1 || !Number.isSafeInteger(seconds * spec.interval) ||
+        [spec.byhour, spec.byminute, spec.bysecond, spec.bymonth, spec.bymonthday, spec.byyearday,
+          spec.byweekno, spec.byweekday, spec.bysetpos].some(values => values?.length)) return;
+    const step = seconds * spec.interval;
+    if (spec.count === undefined) {
+      // Calendar traversal advances to the following period before yielding.
+      // Keep that range check for late seeks, the open preview and UNTIL.
+      const nanos = BigInt(step) * 1_000_000_000n;
+      const limit = MAX_INSTANT - 2n * nanos;
+      if (spec.dtstart.epochNanoseconds > limit || (spec.until && spec.until.epochNanoseconds > limit)) return;
+      if (!spec.until) this.previewInRange = spec.dtstart.epochNanoseconds + BigInt(OPEN_PREVIEW_SIZE) * nanos <= MAX_INSTANT;
+      this.elapsedLimit = limit;
+    }
+    this.elapsed = new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${step}S`,
+      count: spec.count, until: spec.until?.toInstant(), tzid: spec.tzid });
+  }
+
+  private elapsedAt(bound: Temporal.Instant): ElapsedSource | undefined {
+    if (this.elapsedLimit !== undefined && bound.epochNanoseconds > this.elapsedLimit) return;
+    return this.elapsed;
   }
 
   // Construct the calendar index on first use. Once all() has populated
@@ -2015,9 +2034,9 @@ class CalendarRuleSource implements SourceQuery {
       return this.cache;
     }
     const ranked = this.elapsed ?? this.indexed;
-    if (ranked) return this.cache = ranked.all(budget);
+    if (ranked && this.previewInRange) return this.cache = ranked.all(budget);
     const out: Temporal.ZonedDateTime[] = [];
-    const limit = this.spec.count ?? (this.spec.until ? Infinity : 513);
+    const limit = this.spec.count ?? (this.spec.until ? Infinity : OPEN_PREVIEW_SIZE);
     if (limit === 0) return this.cache = out;
     for (const value of this.values(budget)) {
       out.push(value);
@@ -2027,6 +2046,10 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   *iterate(budget: CandidateBudget, upper?: Temporal.Instant): Generator<Temporal.ZonedDateTime> {
+    if (this.elapsed && this.spec.count === undefined && !this.spec.until) {
+      yield* this.iterateWindow({ after: this.spec.dtstart.toInstant(), before: upper, inc: true }, budget);
+      return;
+    }
     const ranked = this.elapsed ?? this.indexed;
     if (ranked && !upper) {
       yield* ranked.iterate(budget);
@@ -2058,7 +2081,8 @@ class CalendarRuleSource implements SourceQuery {
   between(after: Temporal.Instant, before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime[] {
     const window = { after, before, inc };
     if (isEmptyWindow(window)) return [];
-    if (this.elapsed) return this.elapsed.between(after, before, inc, budget);
+    const elapsed = this.elapsedAt(before);
+    if (elapsed) return elapsed.between(after, before, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       const start = this.cacheIndex(after, !inc);
       const end = this.cacheIndex(before, inc);
@@ -2071,8 +2095,14 @@ class CalendarRuleSource implements SourceQuery {
 
   *iterateWindow({ after, before, inc }: QueryWindow, budget: CandidateBudget): Generator<Temporal.ZonedDateTime> {
     if (isEmptyWindow({ after, before, inc })) return;
-    if (this.elapsed) {
-      yield* this.elapsed.iterateWindow({ after, before, inc }, budget);
+    const elapsed = this.elapsedAt(before ?? after);
+    if (elapsed) {
+      // An unbounded stream can eventually reach the calendar range guard.
+      if (!before && !this.spec.until && this.spec.count === undefined) {
+        yield* iterateWindowWithQueries(this, { after, inc }, budget);
+        return;
+      }
+      yield* elapsed.iterateWindow({ after, before, inc }, budget);
       return;
     }
     if (this.spec.count !== undefined && this.cache) {
@@ -2097,7 +2127,8 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   after(after: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
-    if (this.elapsed) return this.elapsed.after(after, inc, budget);
+    const elapsed = this.elapsedAt(after);
+    if (elapsed) return elapsed.after(after, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       budget.spend();
       return this.cache[this.cacheIndex(after, !inc)] ?? null;
@@ -2112,7 +2143,8 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   before(before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
-    if (this.elapsed) return this.elapsed.before(before, inc, budget);
+    const elapsed = this.elapsedAt(before);
+    if (elapsed) return elapsed.before(before, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       budget.spend();
       return this.cache[this.cacheIndex(before, inc) - 1] ?? null;
@@ -2185,7 +2217,9 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   occursAt(instant: Temporal.Instant, budget: CandidateBudget): boolean {
-    if (this.elapsed) return this.elapsed.occursAt(instant, budget);
+    // A one-instant window charges no candidate for a miss. In particular,
+    // a disjoint exclusion must not spend the budget on its next occurrence.
+    if (this.elapsed && this.spec.count !== undefined) return this.elapsed.occursAt(instant, budget);
     return this.between(instant, instant, true, budget).length !== 0;
   }
 }

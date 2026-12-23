@@ -74,10 +74,22 @@ error as proof that a schedule has no further occurrences. Dedicated RSCALE
 month/year expansion retains its separately bounded search implementation.
 
 The engine can seek directly to an occurrence without spending the query
-budget on earlier matches. This applies to eligible ISO rules with a
-positive `COUNT` at all seven frequencies in UTC or a named time zone.
-Unfiltered UTC rules from weekly through secondly use fixed elapsed
-intervals. Filtered UTC rules at those frequencies rank matching slots
+budget on earlier matches. Unfiltered ISO rules in UTC at weekly, daily,
+hourly, minutely and secondly frequencies use fixed elapsed intervals
+anchored at `DTSTART`. This applies to open rules and rules limited by
+`COUNT` or `UNTIL`. A weekly rule inherits the weekday and clock of
+`DTSTART` even if `WKST` names a different day.
+
+An inclusive `UNTIL` caps the grid without adding an occurrence. For a
+seven-minute rule starting at 09:00 UTC, an end at 09:15 leaves 09:14
+as the last occurrence. The 513-result preview of an open rule never
+limits a later query or stream. Near the upper Temporal limit, open and
+`UNTIL` queries keep calendar traversal when advancing the cursor could
+exceed the representable range.
+
+Eligible ISO rules with a positive `COUNT` also support direct access
+at all seven frequencies in UTC or a named time zone.
+Filtered UTC rules from weekly through secondly rank matching slots
 directly without consulting time zone transitions. For example, an hourly
 rule starting at 09:15 UTC with `BYMINUTE=0,30` counts 09:30 first,
 then 10:00 and 10:30.

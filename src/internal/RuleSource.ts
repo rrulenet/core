@@ -5,7 +5,7 @@ import { isEmptyWindow, iterateWindowWithQueries } from './QueryWindow.ts';
 import { compareByInstant, dedupeByInstant, dedupeSortedByInstant } from './temporal.ts';
 import { CandidateBudget, RecurrenceSearchLimitError } from './SearchLimitError.ts';
 import { ElapsedSource } from './ElapsedSource.ts';
-import { PeriodicCountSource, ZonedDaySource } from './PeriodicCountSource.ts';
+import { PeriodicCountSource, OpenPeriodicSource } from './PeriodicCountSource.ts';
 import { CalendarCountSource } from './CalendarCountSource.ts';
 
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
@@ -1792,7 +1792,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly elapsed?: ElapsedSource;
   private readonly elapsedLimit?: bigint;
   private readonly previewInRange: boolean = true;
-  private calendarIndex: CalendarCountSource | PeriodicCountSource | ZonedDaySource | null | undefined;
+  private calendarIndex: CalendarCountSource | PeriodicCountSource | OpenPeriodicSource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
   private cache: Temporal.ZonedDateTime[] | null = null;
@@ -1834,13 +1834,11 @@ class CalendarRuleSource implements SourceQuery {
 
   // Construct the calendar index on first use. Once all() has populated
   // the complete COUNT cache, bounded queries can binary search it directly.
-  private get indexed(): CalendarCountSource | PeriodicCountSource | ZonedDaySource | null {
+  private get indexed(): CalendarCountSource | PeriodicCountSource | OpenPeriodicSource | null {
     if (this.calendarIndex !== undefined) return this.calendarIndex;
     const spec = this.spec;
-    if (spec.count === undefined && spec.freq !== 'WEEKLY' && spec.freq !== 'DAILY') {
-      return this.calendarIndex = null;
-    }
     if (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') {
+      if (spec.count === undefined) return this.calendarIndex = null;
       return this.calendarIndex = CalendarCountSource.from(spec, calendarPeriodDates);
     }
     return this.calendarIndex = PeriodicCountSource.from(spec);
@@ -1848,7 +1846,7 @@ class CalendarRuleSource implements SourceQuery {
 
   private queryIndex(bound: Temporal.Instant, lower = bound) {
     const index = this.indexed;
-    if (index instanceof ZonedDaySource && bound.epochNanoseconds > index.limit) return null;
+    if (index instanceof OpenPeriodicSource && bound.epochNanoseconds > index.limit) return null;
     // At either Temporal extreme a weekly month query can fail when its
     // bound is projected onto the local calendar, even after COUNT ends.
     if (this.spec.freq === 'WEEKLY' &&
@@ -1862,7 +1860,7 @@ class CalendarRuleSource implements SourceQuery {
   private get enumerationIndex() {
     if (this.elapsed || this.spec.count === undefined) return this.elapsed;
     const index = this.indexed;
-    return index instanceof ZonedDaySource ? null : index;
+    return index instanceof OpenPeriodicSource ? null : index;
   }
 
   private at(index: number): Temporal.ZonedDateTime {
@@ -2138,7 +2136,7 @@ class CalendarRuleSource implements SourceQuery {
     }
     const index = this.queryIndex(before ?? after, after);
     if (index) {
-      if (!before && index instanceof ZonedDaySource && !this.spec.until) {
+      if (!before && index instanceof OpenPeriodicSource && !this.spec.until) {
         yield* iterateWindowWithQueries(this, { after, inc }, budget);
         return;
       }

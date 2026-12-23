@@ -94,6 +94,16 @@ plain `BYDAY`, `BYHOUR`, `BYMINUTE`, `BYSECOND`, `BYMONTH`, signed
 weekday phase of `DTSTART`. Positions apply to each active day for
 `DAILY` and to each active week starting on `WKST` for `WEEKLY`.
 
+Filtered ISO `HOURLY` rules in UTC also support direct queries with these
+selectors when open or limited by `UNTIL`. The engine advances by
+`INTERVAL` hours from `DTSTART`. `BYHOUR` and `BYDAY` filter those hours.
+`BYMINUTE` and `BYSECOND` expand each matching hour, then `BYSETPOS`
+selects positions within that hour before clipping to `DTSTART` and the
+inclusive `UNTIL`. Month and month-day boundaries fall at midnight UTC
+even when the interval shifts the hour from one day to the next.
+Filtered hourly rules in named zones still use calendar traversal
+without `COUNT`.
+
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or
 `BYMONTHDAY`, the engine indexes dates near the query and looks back for

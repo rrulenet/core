@@ -14,7 +14,7 @@ const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
 
 /** Rank weekly through secondly COUNT rules over a repeating grid of nominal slots. */
 export class PeriodicCountSource implements SourceQuery {
-  static from(spec: RuleSpec): PeriodicCountSource | ZonedDaySource | null {
+  static from(spec: RuleSpec): PeriodicCountSource | OpenPeriodicSource | null {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
     const weekly = spec.freq === 'WEEKLY';
@@ -22,7 +22,7 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (count === undefined && subdaily) return null;
+    if (count === undefined && subdaily && (zoned || spec.freq !== 'HOURLY')) return null;
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
@@ -147,7 +147,7 @@ export class PeriodicCountSource implements SourceQuery {
     const dailyGrid = weekly && filter?.monthDays && interval === 1 && offsets.length === 7 && !filter.weeklyPositions;
     const grid = new PeriodicGrid(origin, dailyGrid ? DAY : cycle, dailyGrid ? [0n] : offsets,
       hours, minutes, seconds, weekly, positions);
-    if (count === undefined) return ZonedDaySource.from(spec, grid, filter);
+    if (count === undefined) return OpenPeriodicSource.from(spec, grid, filter);
     const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit,
       startOfDay: weekly ? origin : startOfDay, filter } : undefined;
     const source = new PeriodicCountSource(grid, start, BigInt(count), calendar);
@@ -377,11 +377,11 @@ class PeriodicGrid {
   }
 }
 
-type DayIndex = Pick<CalendarZoneIndex, 'rank' | 'at'>;
+type PeriodicIndex = Pick<CalendarZoneIndex, 'rank' | 'at'>;
 
-/** Directional queries on a local day or week grid without a COUNT prefix. */
-export class ZonedDaySource {
-  static from(spec: RuleSpec, grid: PeriodicGrid, filter?: DailyMonthFilter): ZonedDaySource | null {
+/** Directional queries on a repeating grid without a COUNT prefix. */
+export class OpenPeriodicSource {
+  static from(spec: RuleSpec, grid: PeriodicGrid, filter?: DailyMonthFilter): OpenPeriodicSource | null {
     // Leave room for the next selected period and the calendar cursor's
     // lookahead. Month filters repeat after a whole Gregorian grid cycle.
     const repeat = filter ? grid.cycle * BigInt(DailyMonthIndex.cyclesPerRepeat(grid.cycle)) : grid.cycle;
@@ -390,12 +390,12 @@ export class ZonedDaySource {
     // Traversal also projects UNTIL into the rule's local calendar, even
     // when it precedes DTSTART. Near the minimum this can throw.
     if (spec.until && (spec.until.epochNanoseconds > limit || spec.until.epochNanoseconds < DAY - MAX_INSTANT)) return null;
-    const source = new ZonedDaySource(spec.tzid, spec.dtstart.epochNanoseconds, spec.until?.epochNanoseconds, grid, filter, repeat, limit);
+    const source = new OpenPeriodicSource(spec.tzid, spec.dtstart.epochNanoseconds, spec.until?.epochNanoseconds, grid, filter, repeat, limit);
     if (filter && !source.monthIndex(0n).reachable) return null;
     return source;
   }
 
-  private local?: { from: bigint; to: bigint; zone: DayIndex };
+  private local?: { from: bigint; to: bigint; zone: PeriodicIndex };
 
   private constructor(
     private readonly tzid: string,
@@ -409,11 +409,16 @@ export class ZonedDaySource {
 
   private monthIndex(shift: bigint): DailyMonthIndex {
     const grid = this.grid;
-    return new DailyMonthIndex(this.filter!, grid.origin + shift, grid.cycle, grid.cycleSize,
+    // An hourly cycle can start mid-day and a shift can change that hour.
+    // Resolve month boundaries from midnight, including before the epoch,
+    // while keeping the original clock phase for rank and slot lookups.
+    const origin = grid.origin + shift;
+    const midnight = origin - (origin % DAY + DAY) % DAY;
+    return new DailyMonthIndex(this.filter!, midnight, grid.cycle, grid.cycleSize,
       stamp => grid.nominalRank(stamp - shift), rank => grid.stampAt(rank) + shift, Infinity);
   }
 
-  private zoneAt(bound: bigint): DayIndex {
+  private zoneAt(bound: bigint): PeriodicIndex {
     // Removed duplicates before this neighborhood shift both ranks by
     // the same amount. Only transitions near the query affect selection.
     if (this.local && bound >= this.local.from && bound < this.local.to) return this.local.zone;
@@ -424,8 +429,10 @@ export class ZonedDaySource {
       // Rebase by whole cycles to preserve INTERVAL and weekday phase.
       // Extend backwards only until we have a predecessor for before().
       const cycles = (lower - grid.origin) / grid.cycle;
-      // Start with a month for sparse day selectors such as BYMONTHDAY=-1.
-      const initialWidth = this.filter.monthDays ? (31n * DAY + grid.cycle - 1n) / grid.cycle : 1n;
+      // Start with a month for sparse day selectors and short hourly
+      // cycles, so an excluded month doesn't take many retries to cross.
+      const initialWidth = this.filter.monthDays || grid.cycle < DAY
+        ? (31n * DAY + grid.cycle - 1n) / grid.cycle : 1n;
       for (let width = initialWidth; ; width *= 2n) {
         const shift = cycles > width ? (cycles - width) * grid.cycle : 0n;
         months = this.monthIndex(shift);

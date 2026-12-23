@@ -22,10 +22,7 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (count === undefined) {
-      const weeklyDates = weekly && (spec.bymonthday?.length || (spec.bymonth?.length && spec.bysetpos?.length));
-      if (subdaily || (!zoned && !weeklyDates)) return null;
-    }
+    if (count === undefined && subdaily) return null;
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
@@ -46,7 +43,7 @@ export class PeriodicCountSource implements SourceQuery {
       }
     }
     // Keep the calendar engine's range checks for incomplete boundary periods.
-    if ((zoned || filter || subdaily || spec.bysetpos?.length) &&
+    if ((count === undefined || zoned || filter || subdaily || spec.bysetpos?.length) &&
         (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || count === 0)) return null;
     if (dtstart.timeZoneId !== spec.tzid || dtstart.calendarId !== 'iso8601' ||
         !Number.isSafeInteger(interval) || interval < 1 || (count !== undefined &&
@@ -398,7 +395,7 @@ export class ZonedDaySource {
     return source;
   }
 
-  private local?: { from: bigint; zone: DayIndex };
+  private local?: { from: bigint; to: bigint; zone: DayIndex };
 
   private constructor(
     private readonly tzid: string,
@@ -419,7 +416,7 @@ export class ZonedDaySource {
   private zoneAt(bound: bigint): DayIndex {
     // Removed duplicates before this neighborhood shift both ranks by
     // the same amount. Only transitions near the query affect selection.
-    if (this.local && bound >= this.local.from && bound < this.local.from + 366n * DAY) return this.local.zone;
+    if (this.local && bound >= this.local.from && bound < this.local.to) return this.local.zone;
     const { grid } = this;
     const lower = bound - DAY;
     let months: DailyMonthIndex | undefined;
@@ -442,7 +439,10 @@ export class ZonedDaySource {
         rank: rankAt,
         at: (rank: number) => Temporal.Instant.fromEpochNanoseconds(stampAt(rank)).toZonedDateTimeISO('UTC'),
       };
-      this.local = { from: bound, zone };
+      // Without a month filter the UTC grid stays anchored at DTSTART.
+      // Its ranks remain valid across changes of direction and distant seeks.
+      this.local = months ? { from: bound, to: bound + 366n * DAY, zone }
+        : { from: this.start, to: MAX_INSTANT, zone };
       return zone;
     }
     // Include the predecessor even when the most recent slot is weeks
@@ -452,7 +452,7 @@ export class ZonedDaySource {
     // The initial offset is usable until the next transition. A whole-day
     // gap only repeats the same slots if it preserves the date filter too.
     const zone = new CalendarZoneIndex(this.tzid, false, anchor, rankAt, stampAt, this.repeat);
-    this.local = { from: bound, zone };
+    this.local = { from: bound, to: bound + 366n * DAY, zone };
     return zone;
   }
 

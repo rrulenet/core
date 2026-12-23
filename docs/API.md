@@ -87,26 +87,25 @@ limits a later query or stream. Near the upper Temporal limit, open and
 `UNTIL` queries keep calendar traversal when advancing the cursor could
 exceed the representable range.
 
-In named time zones, open and `UNTIL` rules at daily and weekly
-frequencies can seek on the local calendar. The engine starts near the
-query, preserving the interval and weekday phase of `DTSTART`. It resolves
-skipped and repeated wall times before comparing instants with the query
-bounds and `UNTIL`. For example, a daily rule selecting 02:30 and 03:30
-in Chicago returns just one 03:30 on the spring transition date.
-Directional queries and window iterators charge one candidate per returned
-instant. Full enumeration and the open preview retain calendar traversal.
+In UTC and named zones, filtered ISO `DAILY` and `WEEKLY` rules can seek
+directly when open or limited by `UNTIL`. Supported selectors include
+plain `BYDAY`, `BYHOUR`, `BYMINUTE`, `BYSECOND`, `BYMONTH`, signed
+`BYMONTHDAY` and `BYSETPOS`. The engine preserves `INTERVAL` and the
+weekday phase of `DTSTART`. Positions apply to each active day for
+`DAILY` and to each active week starting on `WKST` for `WEEKLY`.
 
-These queries support plain `BYDAY`, clock selectors and `BYSETPOS`.
-Daily rules also support `BYMONTH` and signed `BYMONTHDAY`. Weekly rules
-can filter by `BYMONTH` alone or with weekday and clock selectors.
+Without month filters the UTC grid stays anchored at `DTSTART`, even
+when queries change direction or jump across years. With `BYMONTH` or
+`BYMONTHDAY`, the engine indexes dates near the query and looks back for
+a predecessor when needed. For example, with `BYMONTH=2;BYMONTHDAY=29`,
+the matches on either side of 2100 are in 2096 and 2104.
 
-In UTC and named zones, open and `UNTIL` weekly rules can seek directly
-with signed `BYMONTHDAY` or with `BYMONTH` and `BYSETPOS` together.
-All three selectors can be combined. The engine starts near the query
-and looks back for a predecessor when needed. For example, with
-`BYMONTH=2;BYMONTHDAY=29`, the matches on either side of 2100 are in
-2096 and 2104. The open preview and full enumeration still use calendar
-traversal.
+In named zones, the engine resolves skipped and repeated wall times
+before comparing instants with the query bounds and `UNTIL`. For example,
+a daily rule selecting 02:30 and 03:30 in Chicago returns just one 03:30
+on the spring transition date. Directional queries and window iterators
+charge one candidate per returned instant. Full enumeration and the open
+preview of filtered rules retain calendar traversal.
 
 Eligible ISO rules with a positive `COUNT` also support direct access
 at all seven frequencies in UTC or a named time zone.

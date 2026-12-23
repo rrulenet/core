@@ -123,14 +123,15 @@ On the spring transition date in Chicago, a seven-minute rule starting
 at 01:58 returns 03:01, 03:05 and 03:08 next. The missing 02:05 shifts
 to 03:05, so it follows the regular 03:01 occurrence in instant order.
 
-Filtered ISO `SECONDLY` rules in UTC also support direct queries when
-open or limited by `UNTIL`. `BYDAY`, `BYHOUR`, `BYMINUTE` and `BYSECOND`
-filter the seconds reachable from `DTSTART`. Each surviving period has
-one slot, so `BYSETPOS=1,-1` selects it once. A seven-second interval
+ISO `SECONDLY` rules in UTC and named zones also support direct queries
+when open or limited by `UNTIL`. Plain `BYDAY`, `BYHOUR`, `BYMINUTE` and
+`BYSECOND` filter the local seconds reachable from `DTSTART`. Each matching
+period has one slot, so `BYSETPOS=1,-1` selects it once. A seven-second interval
 starting at 23:59:54 with `BYSECOND=1,15` reaches 00:00:01 and 00:00:15.
 The fractional second of `DTSTART` is preserved across date boundaries.
-In named zones, `SECONDLY` rules still use calendar traversal without
-`COUNT`.
+In named zones, the interval follows the local clock. For example, on
+the spring transition date in Chicago, a seven-second rule starting at
+01:59:58 reaches 03:00:03 before the shifted 02:00:05 at 03:00:05.
 
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or

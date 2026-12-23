@@ -21,7 +21,7 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (subdaily && (!zoned || spec.byweekday?.some(day => day.ordinal))) return null;
+    if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
       if (weekly) return null;
@@ -42,8 +42,8 @@ export class PeriodicCountSource implements SourceQuery {
       }
     }
     // Keep the calendar engine's range checks for incomplete boundary periods.
-    if ((zoned || filter) && (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
-    if (!zoned && !filter && spec.bysetpos?.length) return null;
+    if ((zoned || filter || subdaily || spec.bysetpos?.length) &&
+        (dtstart.year <= -271821 || dtstart.year >= 275760 || spec.skip || !count)) return null;
     if (dtstart.timeZoneId !== spec.tzid || dtstart.calendarId !== 'iso8601' ||
         !Number.isSafeInteger(interval) || interval < 1 || !Number.isSafeInteger(count) || count! < 0 ||
         spec.until || spec.rscale || spec.byeaster !== undefined ||
@@ -134,9 +134,15 @@ export class PeriodicCountSource implements SourceQuery {
       if (!positions.length) return null;
     }
     const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit, startOfDay, filter } : undefined;
-    const source = new PeriodicCountSource(origin, cycle, offsets, hours, minutes, seconds, start, BigInt(count!), positions, calendar);
+    const source = new PeriodicCountSource(origin, cycle, offsets, hours, minutes, seconds, start, BigInt(count!), weekly, positions, calendar);
     if (!subdaily && source.months && !source.months.reachable) return null;
-    if (subdaily) {
+    if (!calendar && (subdaily || positions)) {
+      // UTC slots are already instants. Check the requested last rank before
+      // clipping it to Temporal's range, allowing for the next period cursor
+      // at DTSTART's clock and every selected day of the final week.
+      const last = source.stampAt(source.first + BigInt(count!) - 1n);
+      if (last + (weekly ? cycle + 7n * DAY : step + unit) > MAX_INSTANT) return null;
+    } else if (subdaily) {
       // Preserve traversal's range errors if COUNT could reach a partial
       // period. Leave room for a shifted date and the cursor lookahead.
       // At most two nominal slots can merge into one instant.
@@ -167,6 +173,7 @@ export class PeriodicCountSource implements SourceQuery {
     private readonly seconds: number[],
     start: bigint,
     count: bigint,
+    weekly: boolean,
     private readonly positions?: number[],
     calendar?: { tzid: string; nominalEnd: bigint; unit?: bigint; startOfDay: bigint; filter?: DailyMonthFilter },
   ) {
@@ -179,7 +186,7 @@ export class PeriodicCountSource implements SourceQuery {
     }
     // Weekly positions span the whole cycle. Reuse one selection for
     // every other period, even on dense hourly grids.
-    this.selectedPerPeriod = positions && calendar?.unit ? positions.length : 0;
+    this.selectedPerPeriod = positions && !weekly ? positions.length : 0;
     this.cycleSize = BigInt(this.selectedPerPeriod ? offsets.length * this.selectedPerPeriod
       : positions?.length ?? offsets.length * this.slots);
     if (calendar) {

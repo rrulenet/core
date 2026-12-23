@@ -75,11 +75,14 @@ month/year expansion retains its separately bounded search implementation.
 
 The engine can seek directly to an occurrence without spending the query
 budget on earlier matches. This applies to eligible ISO rules with a
-positive `COUNT` at daily, weekly, monthly and yearly frequencies in UTC
-or a named time zone. It also covers hourly, minutely and secondly rules
-in named time zones and unfiltered subdaily rules in UTC.
+positive `COUNT` at all seven frequencies in UTC or a named time zone.
+Unfiltered UTC rules from weekly through secondly use fixed elapsed
+intervals. Filtered UTC rules at those frequencies rank matching slots
+directly without consulting time zone transitions. For example, an hourly
+rule starting at 09:15 UTC with `BYMINUTE=0,30` counts 09:30 first,
+then 10:00 and 10:30.
 
-Hourly rules in named zones advance by `INTERVAL` local hours from
+Hourly rules advance by `INTERVAL` local hours from
 `DTSTART`. Plain `BYDAY` and `BYHOUR` filter the reachable hours.
 `BYMINUTE` and `BYSECOND` expand each hour, then `BYSETPOS` selects
 from its distinct clock times before time zone resolution and clipping
@@ -102,7 +105,7 @@ rules use the general search.
 
 Daily rules apply `INTERVAL` from the local start date, then filter the
 reachable weekdays with `BYDAY`. With `BYMONTH`, `BYMONTHDAY` or both,
-the daily and named-zone subdaily indexes keep ranges of
+the daily and subdaily indexes keep ranges of
 matching slots by local month. Negative month days count back from the
 last day of that month. Missing days are skipped and overlapping selectors
 such as `31,-1` select the same date only once. Skipping dates preserves
@@ -121,7 +124,8 @@ before time zone resolution and clipping at `DTSTART`. Signed `BYYEARDAY`
 values use the actual year length. `BYWEEKNO` can include dates from
 neighboring week years.
 Subdaily and annual rules that could require an out-of-range
-calendar cursor retain the general traversal.
+calendar cursor retain the general traversal, as do UTC daily and weekly
+position queries that could reach an incomplete final period.
 
 For local times that may coincide after a forward clock change, the engine
 checks zone transitions as needed and counts each resolved instant once.

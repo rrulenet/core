@@ -1786,7 +1786,7 @@ class CalendarRuleSource implements SourceQuery {
   private readonly subdaily: boolean;
   private readonly reachableClock: boolean;
   private readonly monthShift: -1 | 0 | 1;
-  private readonly rankedCount: ElapsedSource | PeriodicCountSource | null;
+  private readonly elapsed: ElapsedSource | null;
   private calendarIndex: CalendarCountSource | PeriodicCountSource | null | undefined;
   private yearlyEmpty: boolean | undefined;
   private startLower: Temporal.ZonedDateTime | null = null;
@@ -1804,12 +1804,12 @@ class CalendarRuleSource implements SourceQuery {
     const seconds = ({ WEEKLY: 604800, DAILY: 86400, HOURLY: 3600, MINUTELY: 60, SECONDLY: 1 } as Partial<Record<RuleSpec['freq'], number>>)[spec.freq];
     // In UTC, these unfiltered calendar shapes have an exact fixed grid.
     // COUNT can be ranked directly without visiting their complete history.
-    this.rankedCount = spec.tzid === 'UTC' && spec.dtstart.calendarId === 'iso8601' && spec.count !== undefined && !spec.until && seconds &&
+    this.elapsed = spec.tzid === 'UTC' && spec.dtstart.calendarId === 'iso8601' && spec.count !== undefined && !spec.until && seconds &&
       Number.isSafeInteger(seconds * spec.interval) && !spec.rscale && spec.byeaster === undefined &&
       ![spec.byhour, spec.byminute, spec.bysecond, spec.bymonth, spec.bymonthday, spec.byyearday,
         spec.byweekno, spec.byweekday, spec.bysetpos].some(values => values?.length)
       ? new ElapsedSource({ start: spec.dtstart.toInstant(), every: `PT${seconds * spec.interval}S`, count: spec.count, tzid: spec.tzid })
-      : spec.tzid === 'UTC' && !spec.bymonth?.length && !spec.bymonthday?.length ? PeriodicCountSource.from(spec) : null;
+      : null;
   }
 
   // Construct the calendar index on first use. Once all() has populated
@@ -1821,11 +1821,7 @@ class CalendarRuleSource implements SourceQuery {
     if (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') {
       return this.calendarIndex = CalendarCountSource.from(spec, calendarPeriodDates);
     }
-    if ((spec.freq === 'DAILY' && (spec.tzid !== 'UTC' || spec.bymonth?.length || spec.bymonthday?.length)) ||
-        ((spec.freq === 'WEEKLY' || this.subdaily) && spec.tzid !== 'UTC')) {
-      return this.calendarIndex = PeriodicCountSource.from(spec);
-    }
-    return this.calendarIndex = null;
+    return this.calendarIndex = PeriodicCountSource.from(spec);
   }
 
   private at(index: number): Temporal.ZonedDateTime {
@@ -2007,7 +2003,10 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   allEpochNanoseconds(budget: CandidateBudget): readonly bigint[] | undefined {
-    if (this.rankedCount instanceof PeriodicCountSource) return this.rankedCount.allEpochNanoseconds(budget);
+    const spec = this.spec;
+    if (this.elapsed || spec.tzid !== 'UTC' || spec.bymonth?.length || spec.bymonthday?.length ||
+        spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') return undefined;
+    if (this.indexed instanceof PeriodicCountSource) return this.indexed.allEpochNanoseconds(budget);
   }
 
   all(budget: CandidateBudget): Temporal.ZonedDateTime[] {
@@ -2015,7 +2014,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(this.cache.length);
       return this.cache;
     }
-    const ranked = this.rankedCount ?? this.indexed;
+    const ranked = this.elapsed ?? this.indexed;
     if (ranked) return this.cache = ranked.all(budget);
     const out: Temporal.ZonedDateTime[] = [];
     const limit = this.spec.count ?? (this.spec.until ? Infinity : 513);
@@ -2028,7 +2027,7 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   *iterate(budget: CandidateBudget, upper?: Temporal.Instant): Generator<Temporal.ZonedDateTime> {
-    const ranked = this.rankedCount ?? this.indexed;
+    const ranked = this.elapsed ?? this.indexed;
     if (ranked && !upper) {
       yield* ranked.iterate(budget);
       return;
@@ -2059,7 +2058,7 @@ class CalendarRuleSource implements SourceQuery {
   between(after: Temporal.Instant, before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime[] {
     const window = { after, before, inc };
     if (isEmptyWindow(window)) return [];
-    if (this.rankedCount) return this.rankedCount.between(after, before, inc, budget);
+    if (this.elapsed) return this.elapsed.between(after, before, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       const start = this.cacheIndex(after, !inc);
       const end = this.cacheIndex(before, inc);
@@ -2072,8 +2071,8 @@ class CalendarRuleSource implements SourceQuery {
 
   *iterateWindow({ after, before, inc }: QueryWindow, budget: CandidateBudget): Generator<Temporal.ZonedDateTime> {
     if (isEmptyWindow({ after, before, inc })) return;
-    if (this.rankedCount) {
-      yield* this.rankedCount.iterateWindow({ after, before, inc }, budget);
+    if (this.elapsed) {
+      yield* this.elapsed.iterateWindow({ after, before, inc }, budget);
       return;
     }
     if (this.spec.count !== undefined && this.cache) {
@@ -2098,7 +2097,7 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   after(after: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
-    if (this.rankedCount) return this.rankedCount.after(after, inc, budget);
+    if (this.elapsed) return this.elapsed.after(after, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       budget.spend();
       return this.cache[this.cacheIndex(after, !inc)] ?? null;
@@ -2113,7 +2112,7 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   before(before: Temporal.Instant, inc: boolean, budget: CandidateBudget): Temporal.ZonedDateTime | null {
-    if (this.rankedCount) return this.rankedCount.before(before, inc, budget);
+    if (this.elapsed) return this.elapsed.before(before, inc, budget);
     if (this.spec.count !== undefined && this.cache) {
       budget.spend();
       return this.cache[this.cacheIndex(before, inc) - 1] ?? null;
@@ -2186,7 +2185,7 @@ class CalendarRuleSource implements SourceQuery {
   }
 
   occursAt(instant: Temporal.Instant, budget: CandidateBudget): boolean {
-    if (this.rankedCount) return this.rankedCount.after(instant, true, budget)?.epochNanoseconds === instant.epochNanoseconds;
+    if (this.elapsed) return this.elapsed.occursAt(instant, budget);
     return this.between(instant, instant, true, budget).length !== 0;
   }
 }

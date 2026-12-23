@@ -1,6 +1,8 @@
 const DAY = 86_400_000_000_000n;
+const MINUTE = 60_000_000_000n;
 const DAY_MS = 86_400_000;
 const GREGORIAN_DAYS = 146_097;
+const GREGORIAN_MINUTES = GREGORIAN_DAYS * 1440;
 
 function gcd(a: number, b: number): number {
   while (b) [a, b] = [b, a % b];
@@ -11,7 +13,7 @@ type Span = { start: number; end: number; total: number };
 type DayRange = { from: number; to: number };
 export type DailyMonthFilter = { months?: number[]; monthDays?: number[] };
 
-/** Filter a daily or hourly grid without restarting its interval or weekday phase. */
+/** Filter a daily or subdaily grid without restarting its interval or weekday phase. */
 export class DailyMonthIndex {
   private readonly spans: Span[] = [];
   private readonly ranges: DayRange[][] = [];
@@ -30,11 +32,11 @@ export class DailyMonthIndex {
     private readonly gridStamp: (rank: bigint) => bigint,
     private readonly gridLimit: number,
   ) {
-    // A whole number of grid cycles must also span whole Gregorian cycles.
-    // Even a per-second grid needs at most 146097 * 86400 slots per period.
-    const days = Number(cycle / DAY % BigInt(GREGORIAN_DAYS));
-    this.period = Number(cycleSize) * (GREGORIAN_DAYS / gcd(days, GREGORIAN_DAYS));
-    // An hourly cycle starting mid-day can spill into the following date.
+    // Match whole Gregorian cycles without expanding subdaily grids to
+    // full days. The smallest possible grid period is one minute.
+    const minutes = Number(cycle / MINUTE % BigInt(GREGORIAN_MINUTES));
+    this.period = Number(cycleSize) * (GREGORIAN_MINUTES / gcd(minutes, GREGORIAN_MINUTES));
+    // A subdaily cycle starting mid-day can spill into the following date.
     // In that case even a 24-hour cycle needs a rank lookup at midnight.
     this.dailySlots = cycle === DAY && gridStamp(cycleSize - 1n) < origin + DAY ? Number(cycleSize) : 0;
     // The grid origin includes DTSTART's fractional second. Floor before 1970 too.

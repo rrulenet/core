@@ -5,19 +5,21 @@ import { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 
 const SECOND = 1_000_000_000n;
-const HOUR = 3600n * SECOND;
+const MINUTE = 60n * SECOND;
+const HOUR = 60n * MINUTE;
 const DAY = 24n * HOUR;
 const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
 
-/** Rank weekly, daily and hourly COUNT rules over a repeating grid of nominal slots. */
+/** Rank weekly through minutely COUNT rules over a repeating grid of nominal slots. */
 export class PeriodicCountSource implements SourceQuery {
   static from(spec: RuleSpec): PeriodicCountSource | null {
     const { dtstart, interval, count } = spec;
     const zoned = spec.tzid !== 'UTC';
     const weekly = spec.freq === 'WEEKLY';
-    const hourly = spec.freq === 'HOURLY';
-    if (!weekly && !hourly && spec.freq !== 'DAILY') return null;
-    if (hourly && (!zoned || spec.byweekday?.some(day => day.ordinal))) return null;
+    const minutely = spec.freq === 'MINUTELY';
+    const subdaily = minutely || spec.freq === 'HOURLY';
+    if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
+    if (subdaily && (!zoned || spec.byweekday?.some(day => day.ordinal))) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
       if (weekly) return null;
@@ -30,6 +32,11 @@ export class PeriodicCountSource implements SourceQuery {
       if (spec.bymonthday?.length) {
         if (spec.bymonthday.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 31)) return null;
         filter.monthDays = [...new Set(spec.bymonthday)];
+        // Reject impossible dates before exploring a long minute cycle.
+        if (filter.months) {
+          const longest = Math.max(...filter.months.map(month => new Date(Date.UTC(2000, month, 0)).getUTCDate()));
+          if (filter.monthDays.every(day => Math.abs(day) > longest)) return null;
+        }
       }
     }
     // Keep the calendar engine's range checks for incomplete boundary periods.
@@ -40,9 +47,9 @@ export class PeriodicCountSource implements SourceQuery {
         spec.until || spec.rscale || spec.byeaster !== undefined ||
         spec.byyearday?.length || spec.byweekno?.length) return null;
 
-    const [selectedHours, minutes, seconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
+    const [selectedHours, selectedMinutes, seconds] = [spec.byhour ?? [dtstart.hour], spec.byminute ?? [dtstart.minute], spec.bysecond ?? [dtstart.second]]
       .map(values => [...new Set(values)].sort((a, b) => a - b)) as [number[], number[], number[]];
-    if ([selectedHours, minutes, seconds].some((values, index) => !values.length ||
+    if ([selectedHours, selectedMinutes, seconds].some((values, index) => !values.length ||
       values.some(value => !Number.isInteger(value) || value < 0 || value >= (index === 0 ? 24 : 60)))) return null;
 
     const startWeekday = dtstart.dayOfWeek - 1;
@@ -53,9 +60,12 @@ export class PeriodicCountSource implements SourceQuery {
     // DTSTART lies in the second passage through an overlap.
     const wall = zoned ? start + BigInt(dtstart.offsetNanoseconds) : start;
     const startOfDay = wall - BigInt(dtstart.hour * 3600 + dtstart.minute * 60 + dtstart.second) * SECOND;
-    const unit = hourly ? HOUR : DAY;
+    const unit = minutely ? MINUTE : subdaily ? HOUR : DAY;
+    const unitsPerHour = minutely ? 60 : 1;
+    const unitsPerDay = subdaily ? 24 * unitsPerHour : 1;
+    const startUnit = minutely ? dtstart.hour * 60 + dtstart.minute : subdaily ? dtstart.hour : 0;
     const step = BigInt(interval) * unit;
-    let origin = hourly ? startOfDay + BigInt(dtstart.hour) * HOUR : startOfDay;
+    let origin = startOfDay + BigInt(startUnit) * unit;
     let cycle: bigint;
     let offsets: bigint[];
     let nominalEnd = MAX_INSTANT;
@@ -72,21 +82,23 @@ export class PeriodicCountSource implements SourceQuery {
         nominalEnd = origin + ((MAX_INSTANT - lastWeekday) / cycle + 1n) * cycle;
       }
     } else {
-      // Hourly BYHOUR filters the cursor. Only minutes and seconds
-      // expand within its period. Repeat once the local clock and any
-      // weekday selector return to their initial phase (at most 168 steps).
-      const unitsPerDay = hourly ? 24 : 1;
-      const modulus = weekdays?.length ? 7 * unitsPerDay
-        : hourly && (spec.byhour?.length || filter) ? 24 : 1;
-      const first = (startWeekday * unitsPerDay + (hourly ? dtstart.hour : 0)) % modulus;
+      // Clock fields at or above the frequency filter the cursor. Only
+      // lower fields expand a period. Repeat at the smallest needed
+      // boundary (week, day, hour or a single unfiltered step).
+      const hourFilter = subdaily && spec.byhour?.length ? selectedHours : undefined;
+      const minuteFilter = minutely && spec.byminute?.length ? selectedMinutes : undefined;
+      const modulus = weekdays?.length ? 7 * unitsPerDay : hourFilter ? unitsPerDay : minuteFilter ? 60 : 1;
+      const first = (startWeekday * unitsPerDay + startUnit) % modulus;
+      const stride = interval % modulus;
       let phase = first;
       cycle = 0n;
       offsets = [];
       do {
         if ((!weekdays?.length || weekdays.includes(Math.floor(phase / unitsPerDay))) &&
-            (!hourly || !spec.byhour?.length || selectedHours.includes(phase % 24))) offsets.push(cycle);
+            (!hourFilter || hourFilter.includes(Math.floor(phase / unitsPerHour) % 24)) &&
+            (!minuteFilter || minuteFilter.includes(phase % 60))) offsets.push(cycle);
         cycle += step;
-        phase = (phase + interval % modulus) % modulus;
+        phase = (phase + stride) % modulus;
       } while (phase !== first);
       if (!offsets.length) return null;
       if (zoned || filter) {
@@ -98,7 +110,8 @@ export class PeriodicCountSource implements SourceQuery {
       }
     }
 
-    const hours = hourly ? [0] : selectedHours;
+    const hours = subdaily ? [0] : selectedHours;
+    const minutes = minutely ? [0] : selectedMinutes;
     // BYSETPOS ranks a complete frequency period before DTSTART clipping
     // and zone resolution. A repeat cycle can contain several periods.
     let positions: number[] | undefined;
@@ -112,10 +125,10 @@ export class PeriodicCountSource implements SourceQuery {
     }
     const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit, startOfDay, filter } : undefined;
     const source = new PeriodicCountSource(origin, cycle, offsets, hours, minutes, seconds, start, BigInt(count!), positions, calendar);
-    if (source.months && !source.months.reachable) return null;
-    if (hourly) {
+    if (!subdaily && source.months && !source.months.reachable) return null;
+    if (subdaily) {
       // Preserve traversal's range errors if COUNT could reach a partial
-      // hour. Leave room for a shifted date and the cursor lookahead.
+      // period. Leave room for a shifted date and the cursor lookahead.
       // At most two nominal slots can merge into one instant.
       const safeEnd = nominalEnd - 2n * DAY;
       const required = 2 * Number(source.end);
@@ -181,7 +194,7 @@ export class PeriodicCountSource implements SourceQuery {
             if (this.months) return this.months.stamp(rank);
             if (rank >= limit) throw new RangeError('Calendar occurrence is outside the Temporal range');
             return this.stampAt(BigInt(rank));
-          });
+          }, this.months ? undefined : cycle);
       }
       this.first = BigInt((this.zone ?? this.months!).rank(start, Infinity));
       this.end = this.first + count;

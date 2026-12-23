@@ -28,6 +28,8 @@ function lastIndex<T>(items: T[], include: (item: T) => boolean): number {
 /** Convert between nominal calendar ranks and distinct instants in a named zone. */
 export class CalendarZoneIndex {
   private next: Temporal.ZonedDateTime | null = null;
+  private readonly initialOffset: bigint = 0n;
+  private readonly initialEnd: bigint = -MAX;
   private checkedRanks = 0;
   private readonly changes: Gap[] = [];
   private cached?: { gap: Gap; stamps: bigint[] };
@@ -38,16 +40,26 @@ export class CalendarZoneIndex {
     origin: bigint,
     private readonly rankAt: (stamp: bigint, limit?: number) => number,
     private readonly stampAt: (rank: number) => bigint,
+    private readonly cycle?: bigint,
   ) {
     if (!separated) {
       // A skipped local date can move slots from the preceding period.
-      const start = Temporal.Instant.fromEpochNanoseconds(origin - 3n * DAY);
-      this.next = start.toZonedDateTimeISO(tzid).getTimeZoneTransition('next');
+      const start = Temporal.Instant.fromEpochNanoseconds(origin - 3n * DAY).toZonedDateTimeISO(tzid);
+      this.next = start.getTimeZoneTransition('next');
+      // Every slot resolves after this probe. Until the first transition,
+      // periodic ranks and instants differ only by a constant clock offset.
+      if (cycle !== undefined) {
+        this.initialOffset = BigInt(start.offsetNanoseconds);
+        this.initialEnd = this.next?.epochNanoseconds ?? MAX;
+      }
     }
   }
 
   private resolve(rank: number): Temporal.ZonedDateTime {
-    const wall = Temporal.Instant.fromEpochNanoseconds(this.stampAt(rank)).toZonedDateTimeISO('UTC');
+    const stamp = this.stampAt(rank);
+    const instant = stamp - this.initialOffset;
+    if (instant < this.initialEnd) return Temporal.Instant.fromEpochNanoseconds(instant).toZonedDateTimeISO(this.tzid);
+    const wall = Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO('UTC');
     return wall.toPlainDateTime().toZonedDateTime(this.tzid, { disambiguation: 'compatible' });
   }
 
@@ -85,9 +97,10 @@ export class CalendarZoneIndex {
         const split = this.rankAt(from + width);
         const end = this.rankAt(from + 2n * width);
         if (start < split && split < end) {
-          // A complete second grid after the jump already contains every
-          // shifted slot. Drop the entire skipped half without expanding it.
-          const full = BigInt(end - split) * 1_000_000_000n === width;
+          // A jump by whole grid cycles maps every skipped slot onto
+          // another slot. A complete second grid also covers every shift.
+          const full = (this.cycle !== undefined && width % this.cycle === 0n) ||
+            BigInt(end - split) * 1_000_000_000n === width;
           const gap = { transition, offset, width, start, split, end, first, removed, full };
           gap.removed += full ? split - start : end - start - this.merge(gap).length;
           this.changes.push(gap);
@@ -98,6 +111,7 @@ export class CalendarZoneIndex {
   }
 
   rank(stamp: bigint, limit: number): number {
+    if (stamp < this.initialEnd) return Math.min(limit, this.rankAt(stamp + this.initialOffset, limit));
     this.advance(stamp, limit);
     const gap = this.changes[lastIndex(this.changes, g => g.transition < stamp)];
     if (gap && stamp < gap.transition + gap.width) {
@@ -119,6 +133,16 @@ export class CalendarZoneIndex {
     // The initial, uncapped DTSTART lookup usually clips nothing. Check
     // the first resolved instant before bisecting a dense local day.
     if (limit === Infinity && lo === 0 && hi > 1 && this.resolve(0).epochNanoseconds >= stamp) return 0;
+    // On dense grids, project the instant onto the local clock first.
+    // Check both neighbors because a gap or the later passage through
+    // an overlap can put the true boundary on either side of that rank.
+    if (hi - lo > 64 && stamp >= DAY - MAX && stamp <= MAX - DAY) {
+      const local = Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO(this.tzid);
+      const guess = Math.min(hi, this.rankAt(stamp + BigInt(local.offsetNanoseconds), nominalLimit));
+      if (guess > lo && this.resolve(guess - 1).epochNanoseconds >= stamp) hi = guess - 1;
+      else if (guess < hi && this.resolve(guess).epochNanoseconds < stamp) lo = guess + 1;
+      else return guess - removed;
+    }
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
       if (this.resolve(mid).epochNanoseconds < stamp) lo = mid + 1;

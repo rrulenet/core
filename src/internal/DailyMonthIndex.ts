@@ -13,7 +13,8 @@ function gcd(a: number, b: number): number {
 
 type Span = { start: number; end: number; total: number; positions?: number[] };
 type DayRange = { from: number; to: number };
-export type DailyMonthFilter = { months?: number[]; monthDays?: number[]; weeklyPositions?: number[] };
+type WeeklyPositions = { values: number[]; slots: number };
+export type DailyMonthFilter = { months?: number[]; monthDays?: number[]; weeklyPositions?: WeeklyPositions };
 
 /** Filter a weekly, daily or subdaily grid without restarting its interval or weekday phase. */
 export class DailyMonthIndex {
@@ -23,6 +24,7 @@ export class DailyMonthIndex {
   private readonly originDay: number;
   private readonly dailySlots: number;
   private readonly weekSize: number;
+  private readonly weekdayOffsets?: number[];
   private readonly selections?: Map<number, number[]>;
   private next = 0;
   private size = 0;
@@ -41,7 +43,15 @@ export class DailyMonthIndex {
     const seconds = Number(cycle / SECOND % BigInt(GREGORIAN_SECONDS));
     this.period = Number(cycleSize) * (GREGORIAN_SECONDS / gcd(seconds, GREGORIAN_SECONDS));
     this.weekSize = filter.weeklyPositions ? Number(cycleSize) : 0;
-    if (this.weekSize) this.selections = new Map();
+    if (filter.weeklyPositions) {
+      this.selections = new Map();
+      if (filter.monthDays) {
+        const { slots } = filter.weeklyPositions;
+        const first = gridStamp(0n);
+        this.weekdayOffsets = Array.from({ length: this.weekSize / slots }, (_, i) =>
+          Number((gridStamp(BigInt(i * slots)) - first) / DAY));
+      }
+    }
     // A subdaily cycle starting mid-day can spill into the following date.
     // In that case even a 24-hour cycle needs a rank lookup at midnight.
     this.dailySlots = cycle === DAY && gridStamp(cycleSize - 1n) < origin + DAY ? Number(cycleSize) : 0;
@@ -104,12 +114,48 @@ export class DailyMonthIndex {
   private appendWeeks(start: number, end: number, size: number): void {
     let positions = this.selections!.get(size);
     if (!positions) {
-      positions = positionRanks(this.filter.weeklyPositions!, size);
+      positions = positionRanks(this.filter.weeklyPositions!.values, size);
       this.selections!.set(size, positions);
     }
     if (!positions.length) return;
     this.size += (end - start) / size * positions.length;
     this.spans.push({ start, end, total: this.size, positions });
+  }
+
+  // Month days can leave disjoint dates in the same week, even across a
+  // year boundary. Rank them together, then map only the selected clock
+  // slots back to the original grid. At most 127 nonempty masks occur.
+  private appendFilteredWeek(date: Date, monthDays: number[], { values, slots }: WeeklyPositions): void {
+    const { months } = this.filter;
+    let month = date.getUTCMonth() + 1;
+    let first = date.getUTCDate();
+    const year = date.getUTCFullYear();
+    let length = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    let mask = 0;
+    for (const [i, offset] of this.weekdayOffsets!.entries()) {
+      if (first + offset > length) {
+        first -= length;
+        length = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        month = month % 12 + 1;
+      }
+      if (months && !months.includes(month)) continue;
+      const day = first + offset;
+      if (monthDays.includes(day) || monthDays.includes(day - length - 1)) mask |= 1 << i;
+    }
+    const start = this.next;
+    this.next += this.weekSize;
+    if (!mask) return;
+    let positions = this.selections!.get(mask);
+    if (!positions) {
+      const days: number[] = [];
+      for (let i = 0; i < this.weekdayOffsets!.length; i++) if (mask & (1 << i)) days.push(i);
+      positions = positionRanks(values, days.length * slots)
+        .map(rank => days[Math.floor(rank / slots)]! * slots + rank % slots);
+      this.selections!.set(mask, positions);
+    }
+    if (!positions.length) return;
+    this.size += positions.length;
+    this.spans.push({ start, end: this.next, total: this.size, positions });
   }
 
   // Intersect a calendar boundary with the original INTERVAL and BYDAY grid.
@@ -127,6 +173,10 @@ export class DailyMonthIndex {
       // Use a recent equivalent year for Date.UTC, even for BCE and years 0..99.
       const phase = (this.originDay + Number(day % BigInt(GREGORIAN_DAYS))) % GREGORIAN_DAYS + GREGORIAN_DAYS;
       const date = new Date(phase * DAY_MS);
+      if (this.weekdayOffsets) {
+        this.appendFilteredWeek(date, monthDays!, this.filter.weeklyPositions!);
+        continue;
+      }
       const month = date.getUTCMonth() + 1;
       const keep = !months || months.includes(month);
       let nextMonth = keep ? month + 1 : months.find(m => m > month) ?? months[0]! + 12;

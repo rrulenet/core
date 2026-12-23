@@ -1851,7 +1851,8 @@ class CalendarRuleSource implements SourceQuery {
     if (index instanceof ZonedDaySource && bound.epochNanoseconds > index.limit) return null;
     // At either Temporal extreme a weekly month query can fail when its
     // bound is projected onto the local calendar, even after COUNT ends.
-    if (this.spec.freq === 'WEEKLY' && this.spec.count !== undefined && this.spec.bymonth?.length &&
+    if (this.spec.freq === 'WEEKLY' && this.spec.count !== undefined &&
+        (this.spec.bymonth?.length || this.spec.bymonthday?.length) &&
         (bound.epochNanoseconds > MAX_WITH_OFFSET || lower.epochNanoseconds < -MAX_WITH_OFFSET)) return null;
     return index;
   }

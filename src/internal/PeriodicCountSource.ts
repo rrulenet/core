@@ -26,7 +26,7 @@ export class PeriodicCountSource implements SourceQuery {
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
-      if (weekly && (spec.bymonthday?.length || (count === undefined && spec.bysetpos?.length))) return null;
+      if (weekly && count === undefined && (spec.bymonthday?.length || spec.bysetpos?.length)) return null;
       filter = {};
       if (spec.bymonth?.length) {
         if (!spec.bymonth.every((m): m is number =>
@@ -78,7 +78,9 @@ export class PeriodicCountSource implements SourceQuery {
       const offset = BigInt((startWeekday - spec.wkst + 7) % 7) * DAY;
       origin -= offset;
       cycle = 7n * step;
-      offsets = [...new Set(weekdays?.length ? weekdays : [startWeekday])]
+      // BYMONTHDAY supplies dates, so an omitted BYDAY allows every weekday.
+      const days = weekdays?.length ? weekdays : filter?.monthDays ? [0, 1, 2, 3, 4, 5, 6] : [startWeekday];
+      offsets = [...new Set(days)]
         .map(day => (day - spec.wkst + 7) % 7).sort((a, b) => a - b).map(day => BigInt(day) * DAY);
       if (zoned) {
         // Expansion checks every selected weekday before applying COUNT.
@@ -131,17 +133,21 @@ export class PeriodicCountSource implements SourceQuery {
       if (spec.bysetpos.some(pos => !Number.isSafeInteger(pos) || !pos)) return null;
       const slots = hours.length * minutes.length * seconds.length;
       const size = weekly ? offsets.length * slots : slots;
-      if (weekly && filter?.months && filter.months.length < 12) {
-        // A week crossing a month boundary can have fewer eligible slots.
+      if (weekly && (filter?.monthDays || (filter?.months && filter.months.length < 12))) {
+        // Date filters can leave a different set of slots in each week.
         // Keep the full grid until the month index knows the retained dates.
         if (spec.bysetpos.every(pos => Math.abs(pos) > size)) return null;
-        filter.weeklyPositions = [...spec.bysetpos];
+        filter.weeklyPositions = { values: [...spec.bysetpos], slots };
       } else {
         positions = positionRanks(spec.bysetpos, size);
         if (!positions.length) return null;
       }
     }
-    const grid = new PeriodicGrid(origin, cycle, offsets, hours, minutes, seconds, weekly, positions);
+    // With every day reachable and no weekly positions, month boundaries
+    // can use the daily grid's constant slot count instead of a rank lookup.
+    const dailyGrid = weekly && filter?.monthDays && interval === 1 && offsets.length === 7 && !filter.weeklyPositions;
+    const grid = new PeriodicGrid(origin, dailyGrid ? DAY : cycle, dailyGrid ? [0n] : offsets,
+      hours, minutes, seconds, weekly, positions);
     if (count === undefined) return ZonedDaySource.from(spec, grid, filter);
     const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit,
       startOfDay: weekly ? origin : startOfDay, filter } : undefined;
@@ -199,7 +205,8 @@ export class PeriodicCountSource implements SourceQuery {
       if (calendar.tzid !== 'UTC') {
         // A single month-day selector with one clock slot cannot collide
         // across months, even when a time zone skips a whole date.
-        const oncePerMonth = calendar.unit === DAY && calendar.filter?.monthDays?.length === 1 && cycleSize === BigInt(grid.offsetCount);
+        const oncePerMonth = (calendar.unit === DAY || calendar.unit === undefined) &&
+          calendar.filter?.monthDays?.length === 1 && cycleSize === BigInt(grid.offsetCount);
         this.zone = new CalendarZoneIndex(calendar.tzid, oncePerMonth || grid.separated(), origin,
           (stamp, cap) => this.months ? this.months.rank(stamp, cap) : Number(grid.nominalRank(stamp)),
           rank => {

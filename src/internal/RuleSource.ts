@@ -11,6 +11,7 @@ import { CalendarCountSource } from './CalendarCountSource.ts';
 const monthWeekdayCache = new WeakMap<RuleSpec, Map<string, number[][]>>();
 const timePartsCache = new WeakMap<RuleSpec, { hours?: number[]; minutes?: number[]; seconds?: number[] }>();
 const MAX_INSTANT = 8_640_000_000_000_000_000_000n;
+const MAX_WITH_OFFSET = MAX_INSTANT - 86_400_000_000_000n;
 const OPEN_PREVIEW_SIZE = 513;
 
 function matchesWeekday(date: Temporal.ZonedDateTime, weekday: number): boolean {
@@ -1845,9 +1846,13 @@ class CalendarRuleSource implements SourceQuery {
     return this.calendarIndex = PeriodicCountSource.from(spec);
   }
 
-  private queryIndex(bound: Temporal.Instant) {
+  private queryIndex(bound: Temporal.Instant, lower = bound) {
     const index = this.indexed;
     if (index instanceof ZonedDaySource && bound.epochNanoseconds > index.limit) return null;
+    // At either Temporal extreme a weekly month query can fail when its
+    // bound is projected onto the local calendar, even after COUNT ends.
+    if (this.spec.freq === 'WEEKLY' && this.spec.count !== undefined && this.spec.bymonth?.length &&
+        (bound.epochNanoseconds > MAX_WITH_OFFSET || lower.epochNanoseconds < -MAX_WITH_OFFSET)) return null;
     return index;
   }
 
@@ -2103,7 +2108,7 @@ class CalendarRuleSource implements SourceQuery {
       budget.spend(end - start);
       return this.cache.slice(start, end);
     }
-    const index = this.queryIndex(before);
+    const index = this.queryIndex(before, after);
     if (index) return index.between(after, before, inc, budget);
     return [...this.iterateWindow(window, budget)];
   }
@@ -2128,7 +2133,7 @@ class CalendarRuleSource implements SourceQuery {
       }
       return;
     }
-    const index = this.queryIndex(before ?? after);
+    const index = this.queryIndex(before ?? after, after);
     if (index) {
       if (!before && index instanceof ZonedDaySource && !this.spec.until) {
         yield* iterateWindowWithQueries(this, { after, inc }, budget);

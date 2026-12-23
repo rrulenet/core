@@ -1,4 +1,5 @@
 import { Temporal } from 'temporal-polyfill';
+import { positionRanks } from './positionRanks.ts';
 import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
 import type { CandidateBudget } from './SearchLimitError.ts';
 import type { QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
@@ -20,19 +21,13 @@ function gcd(a: number, b: number): number {
   return a;
 }
 
-// BYYEARDAY and BYSETPOS both use signed, one-based positions.
-function ranks(values: number[], size: number): number[] {
-  return [...new Set(values.map(pos => pos > 0 ? pos - 1 : size + pos))]
-    .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
-}
-
 // Check both leap layouts. With a single clock slot, only consecutive
 // dates can collide, including the last and first days of successive years.
 function separatedYearDays(values: number[], interval: number): boolean {
   if (values.length === 1) return true;
   let first = false, last = false;
   for (const length of [365, 366]) {
-    const days = ranks(values, length);
+    const days = positionRanks(values, length);
     if (days.some((day, i) => i > 0 && day === days[i - 1]! + 1)) return false;
     first ||= days[0] === 0;
     last ||= days.at(-1) === length - 1;
@@ -190,7 +185,7 @@ export class CalendarCountSource implements SourceQuery {
     // reuse the calendar engine once per distinct calendar shape.
     let days: number[];
     if (this.yearDays) {
-      days = ranks(this.yearDays, length);
+      days = positionRanks(this.yearDays, length);
     } else {
       const cursor = Temporal.ZonedDateTime.from({
         year: BASE_YEAR + Math.floor(phase / 12), month, day: 1, timeZone: 'UTC',
@@ -198,7 +193,7 @@ export class CalendarCountSource implements SourceQuery {
       days = this.dates(cursor, this.spec).map(date => (this.yearly ? date.dayOfYear : date.day) - 1);
     }
     const size = days.length * this.slots;
-    const positions = this.spec.bysetpos?.length ? ranks(this.spec.bysetpos, size) : undefined;
+    const positions = this.spec.bysetpos?.length ? positionRanks(this.spec.bysetpos, size) : undefined;
     return this.layouts[key] = { days, positions, size: positions?.length ?? size };
   }
 

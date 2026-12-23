@@ -1,4 +1,5 @@
 import { Temporal } from 'temporal-polyfill';
+import { positionRanks } from './positionRanks.ts';
 import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
 import { DailyMonthIndex, type DailyMonthFilter } from './DailyMonthIndex.ts';
 import { SecondGrid } from './SecondGrid.ts';
@@ -25,8 +26,7 @@ export class PeriodicCountSource implements SourceQuery {
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
-      // Monthly exclusions can change the positions within a week.
-      if (weekly && (count !== undefined || spec.bysetpos?.length || spec.bymonthday?.length)) return null;
+      if (weekly && (spec.bymonthday?.length || (count === undefined && spec.bysetpos?.length))) return null;
       filter = {};
       if (spec.bymonth?.length) {
         if (!spec.bymonth.every((m): m is number =>
@@ -131,13 +131,20 @@ export class PeriodicCountSource implements SourceQuery {
       if (spec.bysetpos.some(pos => !Number.isSafeInteger(pos) || !pos)) return null;
       const slots = hours.length * minutes.length * seconds.length;
       const size = weekly ? offsets.length * slots : slots;
-      positions = [...new Set(spec.bysetpos.map(pos => pos > 0 ? pos - 1 : size + pos))]
-        .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
-      if (!positions.length) return null;
+      if (weekly && filter?.months && filter.months.length < 12) {
+        // A week crossing a month boundary can have fewer eligible slots.
+        // Keep the full grid until the month index knows the retained dates.
+        if (spec.bysetpos.every(pos => Math.abs(pos) > size)) return null;
+        filter.weeklyPositions = [...spec.bysetpos];
+      } else {
+        positions = positionRanks(spec.bysetpos, size);
+        if (!positions.length) return null;
+      }
     }
     const grid = new PeriodicGrid(origin, cycle, offsets, hours, minutes, seconds, weekly, positions);
     if (count === undefined) return ZonedDaySource.from(spec, grid, filter);
-    const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit, startOfDay, filter } : undefined;
+    const calendar = zoned || filter ? { tzid: spec.tzid, nominalEnd, unit: weekly ? undefined : unit,
+      startOfDay: weekly ? origin : startOfDay, filter } : undefined;
     const source = new PeriodicCountSource(grid, start, BigInt(count), calendar);
     if (!subdaily && source.months && !source.months.reachable) return null;
     if (!calendar && (subdaily || positions)) {
@@ -146,6 +153,11 @@ export class PeriodicCountSource implements SourceQuery {
       // at DTSTART's clock and every selected day of the final week.
       const last = grid.stampAt(source.first + BigInt(count) - 1n);
       if (last + (weekly ? cycle + 7n * DAY : step + unit) > MAX_INSTANT) return null;
+    } else if (weekly && source.months) {
+      // Traversal checks every selected weekday and advances the cursor
+      // before emitting the final slot. Leave room for both and a zone shift.
+      const safeEnd = MAX_INSTANT - cycle - 8n * DAY;
+      if (!source.months.hasAtLeast(safeEnd, Number(source.end) * (zoned ? 2 : 1))) return null;
     } else if (subdaily) {
       // Preserve traversal's range errors if COUNT could reach a partial
       // period. Leave room for a shifted date and the cursor lookahead.

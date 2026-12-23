@@ -99,8 +99,8 @@ instant. Full enumeration and the open preview retain calendar traversal.
 These queries support plain `BYDAY`, clock selectors and `BYSETPOS`.
 Daily rules also support `BYMONTH` and signed `BYMONTHDAY`. Weekly rules
 can filter by `BYMONTH` alone or with weekday and clock selectors.
-Combining weekly `BYMONTH` with `BYSETPOS` requires the general search
-because a month boundary can change the positions within a week.
+Open and `UNTIL` rules combining weekly `BYMONTH` with `BYSETPOS` use
+the general search.
 Weekly `BYMONTHDAY` also retains the general search.
 
 Eligible ISO rules with a positive `COUNT` also support direct access
@@ -139,10 +139,17 @@ last day of that month. Missing days are skipped and overlapping selectors
 such as `31,-1` select the same date only once. Skipping dates preserves
 the original interval and weekday phase.
 The index grows on demand until the requested boundary, the count limit
-or the first repeat of the grid in the Gregorian calendar. Weekly rules use
-`WKST` and `INTERVAL` to locate the week. `BYSETPOS` selects from each full
-local day or week before the engine clips the first period at `DTSTART`.
-Weekly rules with `COUNT` and either `BYMONTH` or `BYMONTHDAY` use the general search.
+or the first repeat of the grid in the Gregorian calendar.
+
+Weekly rules with `COUNT` and `BYMONTH` keep the week sequence defined by
+`WKST` and `INTERVAL`. Without `BYDAY` they inherit the weekday of `DTSTART`.
+The engine filters each nominal date by month before applying `BYSETPOS`
+to the remaining clock slots of that week. For example, if a week spans
+January and February, `BYDAY=MO,WE,FR;BYMONTH=1;BYSETPOS=-1` selects
+Wednesday when Friday falls in February and Wednesday is still in January.
+If both months are selected, Friday is the last match. The engine clips
+the first period at `DTSTART` after selecting positions and counts each
+resolved instant once. Weekly `BYMONTHDAY` retains the general search.
 
 Monthly and yearly rules use arithmetic when each period has the same
 number of matches. Otherwise the engine indexes counts for at most

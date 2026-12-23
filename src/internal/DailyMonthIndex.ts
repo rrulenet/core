@@ -1,3 +1,5 @@
+import { positionRanks } from './positionRanks.ts';
+
 const DAY = 86_400_000_000_000n;
 const SECOND = 1_000_000_000n;
 const DAY_MS = 86_400_000;
@@ -9,17 +11,19 @@ function gcd(a: number, b: number): number {
   return a;
 }
 
-type Span = { start: number; end: number; total: number };
+type Span = { start: number; end: number; total: number; positions?: number[] };
 type DayRange = { from: number; to: number };
-export type DailyMonthFilter = { months?: number[]; monthDays?: number[] };
+export type DailyMonthFilter = { months?: number[]; monthDays?: number[]; weeklyPositions?: number[] };
 
-/** Filter a daily or subdaily grid without restarting its interval or weekday phase. */
+/** Filter a weekly, daily or subdaily grid without restarting its interval or weekday phase. */
 export class DailyMonthIndex {
   private readonly spans: Span[] = [];
   private readonly ranges: DayRange[][] = [];
   private readonly period: number;
   private readonly originDay: number;
   private readonly dailySlots: number;
+  private readonly weekSize: number;
+  private readonly selections?: Map<number, number[]>;
   private next = 0;
   private size = 0;
 
@@ -36,6 +40,8 @@ export class DailyMonthIndex {
     // full days. The smallest possible grid period is one second.
     const seconds = Number(cycle / SECOND % BigInt(GREGORIAN_SECONDS));
     this.period = Number(cycleSize) * (GREGORIAN_SECONDS / gcd(seconds, GREGORIAN_SECONDS));
+    this.weekSize = filter.weeklyPositions ? Number(cycleSize) : 0;
+    if (this.weekSize) this.selections = new Map();
     // A subdaily cycle starting mid-day can spill into the following date.
     // In that case even a 24-hour cycle needs a rank lookup at midnight.
     this.dailySlots = cycle === DAY && gridStamp(cycleSize - 1n) < origin + DAY ? Number(cycleSize) : 0;
@@ -78,8 +84,32 @@ export class DailyMonthIndex {
 
   private append(start: number, end: number): void {
     if (start >= end) return;
+    if (this.weekSize) {
+      // Only the two edge weeks can be partial. Complete weeks share
+      // one position list even for a grid with every second selected.
+      if (start % this.weekSize) {
+        const next = Math.min(end, start + this.weekSize - start % this.weekSize);
+        this.appendWeeks(start, next, next - start);
+        start = next;
+      }
+      const last = end - end % this.weekSize;
+      if (start < last) this.appendWeeks(start, last, this.weekSize);
+      if (start < end && last < end) this.appendWeeks(last, end, end - last);
+      return;
+    }
     this.size += end - start;
     this.spans.push({ start, end, total: this.size });
+  }
+
+  private appendWeeks(start: number, end: number, size: number): void {
+    let positions = this.selections!.get(size);
+    if (!positions) {
+      positions = positionRanks(this.filter.weeklyPositions!, size);
+      this.selections!.set(size, positions);
+    }
+    if (!positions.length) return;
+    this.size += (end - start) / size * positions.length;
+    this.spans.push({ start, end, total: this.size, positions });
   }
 
   // Intersect a calendar boundary with the original INTERVAL and BYDAY grid.
@@ -99,7 +129,12 @@ export class DailyMonthIndex {
       const date = new Date(phase * DAY_MS);
       const month = date.getUTCMonth() + 1;
       const keep = !months || months.includes(month);
-      const nextMonth = keep ? month + 1 : months.find(m => m > month) ?? months[0]! + 12;
+      let nextMonth = keep ? month + 1 : months.find(m => m > month) ?? months[0]! + 12;
+      // Adjacent selected months share a single weekly position set,
+      // including December and January. At least one month is excluded.
+      if (keep && this.weekSize && months) {
+        while (nextMonth < month + 12 && months.includes((nextMonth - 1) % 12 + 1)) nextMonth++;
+      }
       const distance = Date.UTC(date.getUTCFullYear(), nextMonth - 1, 1) / DAY_MS - phase;
       this.next = Math.min(this.boundary(day, distance), this.period);
       if (!keep) continue;
@@ -121,14 +156,14 @@ export class DailyMonthIndex {
     }
   }
 
-  private find(key: 'end' | 'total', rank: number): Span | undefined {
+  private find(key: 'end' | 'total', rank: number): number {
     let lo = 0, hi = this.spans.length;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
       if (this.spans[mid]![key] <= rank) lo = mid + 1;
       else hi = mid;
     }
-    return this.spans[lo];
+    return lo;
   }
 
   rank(stamp: bigint, limit = Infinity): number {
@@ -138,7 +173,20 @@ export class DailyMonthIndex {
     if (this.next < raw && this.next < this.period) return limit;
     const cycles = Math.floor(raw / this.period);
     const within = raw % this.period;
-    const span = this.find('end', within);
+    const index = this.find('end', within);
+    const span = this.spans[index];
+    if (span?.positions) {
+      const offset = Math.max(0, within - span.start);
+      const slot = offset % this.weekSize;
+      let lo = 0, hi = span.positions.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (span.positions[mid]! < slot) lo = mid + 1;
+        else hi = mid;
+      }
+      const prefix = (this.spans[index - 1]?.total ?? 0) + Math.floor(offset / this.weekSize) * span.positions.length + lo;
+      return Math.min(cycles * this.size + prefix, limit);
+    }
     const prefix = span ? span.total - (span.end - Math.max(span.start, within)) : this.size;
     return Math.min(cycles * this.size + prefix, limit);
   }
@@ -148,8 +196,16 @@ export class DailyMonthIndex {
     // With a partial index the requested rank is already in the first cycle.
     const cycles = Math.floor(rank / this.size);
     const within = rank % this.size;
-    const span = this.find('total', within)!;
-    const raw = cycles * this.period + span.end - (span.total - within);
+    const index = this.find('total', within);
+    const span = this.spans[index]!;
+    let raw = cycles * this.period;
+    if (span.positions) {
+      const offset = within - (this.spans[index - 1]?.total ?? 0);
+      raw += span.start + Math.floor(offset / span.positions.length) * this.weekSize
+        + span.positions[offset % span.positions.length]!;
+    } else {
+      raw += span.end - (span.total - within);
+    }
     if (raw >= this.gridLimit) throw new RangeError('Calendar occurrence is outside the Temporal range');
     return this.gridStamp(BigInt(raw));
   }

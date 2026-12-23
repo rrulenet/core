@@ -18,6 +18,7 @@ type Gap = {
 };
 
 type OffsetPeriod = {
+  rankStart: bigint;
   start: bigint;
   end: bigint;
   offset: bigint;
@@ -127,10 +128,12 @@ export class CalendarZoneIndex {
         }
       }
       this.next = this.next.getTimeZoneTransition('next');
-      // Wait out the shifted or repeated times before using the same
-      // offset in both directions. Older periods use compatible resolution.
+      // The second passage through an overlap adds no slots. We can
+      // rank it immediately, but resolving a repeated wall time still
+      // requires the earlier offset. Forward gaps use the merged runs.
       if (this.periods.length === RECENT_PERIODS) this.periods.shift();
       this.periods.push({
+        rankStart: width < 0n ? transition : transition + width,
         start: transition + (width < 0n ? -width : width),
         end: this.next?.epochNanoseconds ?? MAX,
         offset: nextOffset,
@@ -143,9 +146,9 @@ export class CalendarZoneIndex {
     if (stamp < this.initialEnd) return Math.min(limit, this.rankAt(stamp + this.initialOffset, limit));
     this.advance(stamp, limit);
     for (let i = this.periods.length - 1; i >= 0; i--) {
-      const { start, end, offset, removed } = this.periods[i]!;
-      if (stamp >= start && stamp < end) {
-        const wall = stamp + offset;
+      const { rankStart, start, end, offset, removed } = this.periods[i]!;
+      if (stamp >= rankStart && stamp < end) {
+        const wall = (stamp < start ? start : stamp) + offset;
         if (wall < -MAX || wall > MAX) break;
         return Math.min(limit, this.rankAt(wall, limit + removed) - removed);
       }

@@ -22,7 +22,7 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (count === undefined && subdaily && zoned) return null;
+    if (count === undefined && zoned && (minutely || secondly)) return null;
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {

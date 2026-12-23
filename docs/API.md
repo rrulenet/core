@@ -94,13 +94,20 @@ plain `BYDAY`, `BYHOUR`, `BYMINUTE`, `BYSECOND`, `BYMONTH`, signed
 weekday phase of `DTSTART`. Positions apply to each active day for
 `DAILY` and to each active week starting on `WKST` for `WEEKLY`.
 
-Filtered ISO `HOURLY` rules in UTC also support direct queries with these
-selectors when open or limited by `UNTIL`. The engine advances by
-`INTERVAL` hours from `DTSTART`. `BYHOUR` and `BYDAY` filter those hours.
-`BYMINUTE` and `BYSECOND` expand each matching hour, then `BYSETPOS`
-selects positions within that hour before clipping to `DTSTART` and the
-inclusive `UNTIL`. Month and month-day boundaries fall at midnight UTC
-even when the interval shifts the hour from one day to the next.
+Open and `UNTIL`-limited ISO `HOURLY` rules in UTC and named zones
+support direct queries with or without these selectors. The engine
+advances by `INTERVAL` local hours from `DTSTART`. `BYHOUR` and `BYDAY`
+filter those hours. `BYMINUTE` and `BYSECOND` expand each matching hour,
+then `BYSETPOS` selects positions within that hour before time zone
+resolution and clipping to `DTSTART` and the inclusive `UNTIL`. Month
+filters apply at local midnight even when the interval shifts the hour
+from one day to the next.
+
+For example, a two-hour rule starting at 00:15 in Chicago on the spring
+transition date shifts the missing 02:15 to 03:15, then returns 04:15.
+When the clock moves back, an ambiguous hour contributes only its earlier
+passage. Queries during the second passage can still find the preceding
+and following occurrences by instant.
 
 Filtered ISO `MINUTELY` rules in UTC can also seek directly when open
 or limited by `UNTIL`. `BYDAY`, `BYHOUR` and `BYMINUTE` filter the minutes
@@ -116,8 +123,8 @@ filter the seconds reachable from `DTSTART`. Each surviving period has
 one slot, so `BYSETPOS=1,-1` selects it once. A seven-second interval
 starting at 23:59:54 with `BYSECOND=1,15` reaches 00:00:01 and 00:00:15.
 The fractional second of `DTSTART` is preserved across date boundaries.
-Filtered subdaily rules in named zones still use calendar traversal
-without `COUNT`.
+In named zones, `MINUTELY` and `SECONDLY` rules still use calendar
+traversal without `COUNT`.
 
 Without month filters the UTC grid stays anchored at `DTSTART`, even
 when queries change direction or jump across years. With `BYMONTH` or

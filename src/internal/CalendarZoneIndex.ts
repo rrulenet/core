@@ -2,6 +2,8 @@ import { Temporal } from 'temporal-polyfill';
 
 const DAY = 86_400_000_000_000n;
 const MAX = 8_640_000_000_000_000_000_000n;
+// Cover a year of local queries plus lookahead across the next seasonal change.
+const RECENT_PERIODS = 4;
 
 type Gap = {
   transition: bigint;
@@ -13,6 +15,13 @@ type Gap = {
   first: number;
   removed: number;
   full: boolean;
+};
+
+type OffsetPeriod = {
+  start: bigint;
+  end: bigint;
+  offset: bigint;
+  removed: number;
 };
 
 function lastIndex<T>(items: T[], include: (item: T) => boolean): number {
@@ -32,6 +41,7 @@ export class CalendarZoneIndex {
   private readonly initialEnd: bigint = -MAX;
   private checkedRanks = 0;
   private readonly changes: Gap[] = [];
+  private readonly periods: OffsetPeriod[] = [];
   private cached?: { gap: Gap; stamps: bigint[] };
 
   constructor(
@@ -45,13 +55,11 @@ export class CalendarZoneIndex {
     if (!separated) {
       // A skipped local date can move slots from the preceding period.
       const start = Temporal.Instant.fromEpochNanoseconds(origin - 3n * DAY).toZonedDateTimeISO(tzid);
+      this.initialOffset = BigInt(start.offsetNanoseconds);
       this.next = start.getTimeZoneTransition('next');
       // Every slot resolves after this probe. Until the first transition,
       // periodic ranks and instants differ only by a constant clock offset.
-      if (cycle !== undefined) {
-        this.initialOffset = BigInt(start.offsetNanoseconds);
-        this.initialEnd = this.next?.epochNanoseconds ?? MAX;
-      }
+      if (cycle !== undefined) this.initialEnd = this.next?.epochNanoseconds ?? MAX;
     }
   }
 
@@ -59,6 +67,13 @@ export class CalendarZoneIndex {
     const stamp = this.stampAt(rank);
     const instant = stamp - this.initialOffset;
     if (instant < this.initialEnd) return Temporal.Instant.fromEpochNanoseconds(instant).toZonedDateTimeISO(this.tzid);
+    for (let i = this.periods.length - 1; i >= 0; i--) {
+      const { start, end, offset } = this.periods[i]!;
+      const candidate = stamp - offset;
+      if (candidate >= start && candidate < end) {
+        return Temporal.Instant.fromEpochNanoseconds(candidate).toZonedDateTimeISO(this.tzid);
+      }
+    }
     const wall = Temporal.Instant.fromEpochNanoseconds(stamp).toZonedDateTimeISO('UTC');
     return wall.toPlainDateTime().toZonedDateTime(this.tzid, { disambiguation: 'compatible' });
   }
@@ -85,8 +100,10 @@ export class CalendarZoneIndex {
     if (limit <= this.checkedRanks) return;
     while (this.next && this.next.epochNanoseconds < bound) {
       const transition = this.next.epochNanoseconds;
-      const offset = BigInt(this.next.subtract({ nanoseconds: 1 }).offsetNanoseconds);
-      const width = BigInt(this.next.offsetNanoseconds) - offset;
+      // We visit transitions in order, so the preceding offset is already known.
+      const offset = this.periods.at(-1)?.offset ?? this.initialOffset;
+      const nextOffset = BigInt(this.next.offsetNanoseconds);
+      const width = nextOffset - offset;
       if (width > 0n) {
         const from = transition + offset;
         const removed = this.changes.at(-1)?.removed ?? 0;
@@ -110,12 +127,29 @@ export class CalendarZoneIndex {
         }
       }
       this.next = this.next.getTimeZoneTransition('next');
+      // Wait out the shifted or repeated times before using the same
+      // offset in both directions. Older periods use compatible resolution.
+      if (this.periods.length === RECENT_PERIODS) this.periods.shift();
+      this.periods.push({
+        start: transition + (width < 0n ? -width : width),
+        end: this.next?.epochNanoseconds ?? MAX,
+        offset: nextOffset,
+        removed: this.changes.at(-1)?.removed ?? 0,
+      });
     }
   }
 
   rank(stamp: bigint, limit: number): number {
     if (stamp < this.initialEnd) return Math.min(limit, this.rankAt(stamp + this.initialOffset, limit));
     this.advance(stamp, limit);
+    for (let i = this.periods.length - 1; i >= 0; i--) {
+      const { start, end, offset, removed } = this.periods[i]!;
+      if (stamp >= start && stamp < end) {
+        const wall = stamp + offset;
+        if (wall < -MAX || wall > MAX) break;
+        return Math.min(limit, this.rankAt(wall, limit + removed) - removed);
+      }
+    }
     const gap = this.changes[lastIndex(this.changes, g => g.transition < stamp)];
     if (gap && stamp < gap.transition + gap.width) {
       if (gap.full) return this.rankAt(stamp + gap.offset + gap.width) - gap.removed;

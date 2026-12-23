@@ -160,7 +160,11 @@ checks zone transitions as needed and counts each resolved instant once.
 This includes collisions between years when a skipped December 31
 resolves to the same instant as a selected January 1.
 The first lookup can therefore depend on the number of intervening
-transitions. The budget still applies to every result returned. RSCALE,
+transitions. The index remembers up to four recent periods of constant
+UTC offset. Once shifted or repeated local times have passed, it can use
+that offset to find a position or resolve an occurrence directly. Earlier
+duplicates still count only once, even when a query moves backwards.
+The budget still applies to every result returned. RSCALE,
 SKIP, Easter offsets and unreachable selectors use the general search.
 Week numbers and year days are indexed only for yearly rules.
 

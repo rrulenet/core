@@ -26,18 +26,37 @@ function ranks(values: number[], size: number): number[] {
     .filter(rank => rank >= 0 && rank < size).sort((a, b) => a - b);
 }
 
-// A single selected month day or weekday stays well separated across months.
-// A fixed position in a repeating weekly pattern stays in the same seven-day
-// band relative to the chosen end of the month. No offset change can merge it.
-function separated(spec: RuleSpec, slots: number): boolean {
-  const singlePosition = spec.bysetpos?.length === 1;
-  if (singlePosition && spec.interval > 1) return true;
-  const weekdays = spec.byweekday;
-  if (spec.bymonthday?.length || !weekdays?.length) {
-    return (spec.bymonthday?.length ?? 1) === 1 && (slots === 1 || singlePosition);
+// Check both leap layouts. With a single clock slot, only consecutive
+// dates can collide, including the last and first days of successive years.
+function separatedYearDays(values: number[], interval: number): boolean {
+  if (values.length === 1) return true;
+  let first = false, last = false;
+  for (const length of [365, 366]) {
+    const days = ranks(values, length);
+    if (days.some((day, i) => i > 0 && day === days[i - 1]! + 1)) return false;
+    first ||= days[0] === 0;
+    last ||= days.at(-1) === length - 1;
   }
-  if (weekdays.every(d => d.weekday === weekdays[0]!.weekday)) return slots === 1 || singlePosition;
-  return !!singlePosition && weekdays.every(d => !d.ordinal);
+  return interval > 1 || !first || !last;
+}
+
+// Only skip transition checks if nominal slots cannot collide or swap order.
+function separated(spec: RuleSpec, slots: number): boolean {
+  const position = spec.bysetpos?.length === 1 ? spec.bysetpos[0] : undefined;
+  if (position && spec.interval > 1) return true;
+  if (!position && slots !== 1) return false;
+  const weekdays = spec.byweekday;
+  if (weekdays?.length && weekdays.every(d => d.weekday === weekdays[0]!.weekday)) return true;
+  if (spec.byyearday?.length) return separatedYearDays(spec.byyearday, spec.interval);
+  // A standalone BYWEEKNO inherits DTSTART's weekday.
+  if (spec.byweekno?.length) return !weekdays?.length && !spec.bymonthday?.length;
+  if (spec.bymonthday?.length || !weekdays?.length) {
+    return (spec.bymonthday?.length ?? 1) === 1;
+  }
+  // A fixed position among plain weekdays stays in the same seven-day
+  // band. With several selected months, only rely on the two endpoints.
+  return !!position && weekdays.every(d => !d.ordinal) &&
+    (spec.freq === 'MONTHLY' || !spec.bymonth?.length || Math.abs(position) === 1);
 }
 
 // The number of selected slots is independent of the period in these cases.
@@ -57,11 +76,11 @@ function constantSize(spec: RuleSpec): boolean {
     weekdays.every(day => !day.ordinal);
 }
 
-/** Rank whole calendar periods, then resolve local times for zoned monthly rules. */
+/** Rank whole calendar periods, then resolve local times in the rule's zone. */
 export class CalendarCountSource implements SourceQuery {
   static from(spec: RuleSpec, dates: PeriodDates): CalendarCountSource | null {
     if (spec.freq === 'YEARLY') {
-      if (spec.tzid !== 'UTC' || !Number.isSafeInteger(spec.interval * 12) ||
+      if (!Number.isSafeInteger(spec.interval * 12) ||
           spec.bymonth?.some(m => typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > 12) ||
           spec.byyearday?.some(d => !Number.isInteger(d) || !d || Math.abs(d) > 366) ||
           spec.byweekno?.some(w => !Number.isInteger(w) || !w || Math.abs(w) > 53) ||
@@ -94,8 +113,12 @@ export class CalendarCountSource implements SourceQuery {
       const safePeriods = Math.floor((lastCursor - dtstart.year) / spec.interval);
       // Each reachable cycle contributes at least one result. Only the
       // first cycle can lose slots to DTSTART clipping.
-      if (safePeriods < (spec.count + 1) * source.cycle &&
-          source.preceding(safePeriods, source.end) < source.end) return null;
+      if (safePeriods < (spec.count + 1) * source.cycle) {
+        // A forward jump can merge two nominal slots into one instant.
+        // Bound the loss without scanning transitions to the end of time.
+        const required = source.zone && !separated(spec, source.slots) ? 2 * source.end : source.end;
+        if (source.preceding(safePeriods, required) < required) return null;
+      }
     }
     return source;
   }
@@ -270,7 +293,7 @@ export class CalendarCountSource implements SourceQuery {
   private nominalStamp(rank: number): bigint {
     const { period, index } = this.locate(rank)!;
     const month = this.origin + period * this.step;
-    if (month > LAST_MONTH) throw new RangeError('Monthly occurrence is outside the Temporal range');
+    if (month > LAST_MONTH) throw new RangeError('Calendar occurrence is outside the Temporal range');
     return this.monthStart(month) + BigInt(this.offset(this.layout(period), index)) * SECOND;
   }
 

@@ -29,6 +29,13 @@ export class DailyMonthIndex {
   private next = 0;
   private size = 0;
 
+  // Match whole Gregorian cycles without expanding subdaily grids to
+  // full days. The smallest possible grid period is one second.
+  static cyclesPerRepeat(cycle: bigint): number {
+    const seconds = Number(cycle / SECOND % BigInt(GREGORIAN_SECONDS));
+    return GREGORIAN_SECONDS / gcd(seconds, GREGORIAN_SECONDS);
+  }
+
   constructor(
     private readonly filter: DailyMonthFilter,
     private readonly origin: bigint,
@@ -38,10 +45,7 @@ export class DailyMonthIndex {
     private readonly gridStamp: (rank: bigint) => bigint,
     private readonly gridLimit: number,
   ) {
-    // Match whole Gregorian cycles without expanding subdaily grids to
-    // full days. The smallest possible grid period is one second.
-    const seconds = Number(cycle / SECOND % BigInt(GREGORIAN_SECONDS));
-    this.period = Number(cycleSize) * (GREGORIAN_SECONDS / gcd(seconds, GREGORIAN_SECONDS));
+    this.period = Number(cycleSize) * DailyMonthIndex.cyclesPerRepeat(cycle);
     this.weekSize = filter.weeklyPositions ? Number(cycleSize) : 0;
     if (filter.weeklyPositions) {
       this.selections = new Map();

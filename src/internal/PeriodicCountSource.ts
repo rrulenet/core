@@ -22,11 +22,13 @@ export class PeriodicCountSource implements SourceQuery {
     const secondly = spec.freq === 'SECONDLY';
     const subdaily = secondly || minutely || spec.freq === 'HOURLY';
     if (!weekly && !subdaily && spec.freq !== 'DAILY') return null;
-    if (count === undefined && (!zoned || subdaily)) return null;
+    if (count === undefined && !(weekly && spec.bymonthday?.length)) {
+      if (!zoned || subdaily) return null;
+      if (weekly && spec.bymonth?.length && spec.bysetpos?.length) return null;
+    }
     if (subdaily && spec.byweekday?.some(day => day.ordinal)) return null;
     let filter: DailyMonthFilter | undefined;
     if (spec.bymonth?.length || spec.bymonthday?.length) {
-      if (weekly && count === undefined && (spec.bymonthday?.length || spec.bysetpos?.length)) return null;
       filter = {};
       if (spec.bymonth?.length) {
         if (!spec.bymonth.every((m): m is number =>
@@ -378,19 +380,25 @@ class PeriodicGrid {
   }
 }
 
+type DayIndex = Pick<CalendarZoneIndex, 'rank' | 'at'>;
+
 /** Directional queries on a local day or week grid without a COUNT prefix. */
 export class ZonedDaySource {
   static from(spec: RuleSpec, grid: PeriodicGrid, filter?: DailyMonthFilter): ZonedDaySource | null {
     // Leave room for the next selected period and the calendar cursor's
     // lookahead. Month filters repeat after a whole Gregorian grid cycle.
-    const limit = MAX_INSTANT - 4n * DAY - grid.cycle * (filter ? 146098n : 2n);
-    if (spec.dtstart.epochNanoseconds > limit || (spec.until && spec.until.epochNanoseconds > limit)) return null;
-    const source = new ZonedDaySource(spec.tzid, spec.dtstart.epochNanoseconds, spec.until?.epochNanoseconds, grid, filter, limit);
+    const repeat = filter ? grid.cycle * BigInt(DailyMonthIndex.cyclesPerRepeat(grid.cycle)) : grid.cycle;
+    const limit = MAX_INSTANT - (filter ? 8n : 4n) * DAY - repeat - grid.cycle;
+    if (spec.dtstart.epochNanoseconds > limit) return null;
+    // Traversal also projects UNTIL into the rule's local calendar, even
+    // when it precedes DTSTART. Near the minimum this can throw.
+    if (spec.until && (spec.until.epochNanoseconds > limit || spec.until.epochNanoseconds < DAY - MAX_INSTANT)) return null;
+    const source = new ZonedDaySource(spec.tzid, spec.dtstart.epochNanoseconds, spec.until?.epochNanoseconds, grid, filter, repeat, limit);
     if (filter && !source.monthIndex(0n).reachable) return null;
     return source;
   }
 
-  private local?: { from: bigint; zone: CalendarZoneIndex };
+  private local?: { from: bigint; zone: DayIndex };
 
   private constructor(
     private readonly tzid: string,
@@ -398,6 +406,7 @@ export class ZonedDaySource {
     private readonly until: bigint | undefined,
     private readonly grid: PeriodicGrid,
     private readonly filter: DailyMonthFilter | undefined,
+    private readonly repeat: bigint,
     readonly limit: bigint,
   ) {}
 
@@ -407,7 +416,7 @@ export class ZonedDaySource {
       stamp => grid.nominalRank(stamp - shift), rank => grid.stampAt(rank) + shift, Infinity);
   }
 
-  private zoneAt(bound: bigint): CalendarZoneIndex {
+  private zoneAt(bound: bigint): DayIndex {
     // Removed duplicates before this neighborhood shift both ranks by
     // the same amount. Only transitions near the query affect selection.
     if (this.local && bound >= this.local.from && bound < this.local.from + 366n * DAY) return this.local.zone;
@@ -418,7 +427,9 @@ export class ZonedDaySource {
       // Rebase by whole cycles to preserve INTERVAL and weekday phase.
       // Extend backwards only until we have a predecessor for before().
       const cycles = (lower - grid.origin) / grid.cycle;
-      for (let width = 1n; ; width *= 2n) {
+      // Start with a month for sparse day selectors such as BYMONTHDAY=-1.
+      const initialWidth = this.filter.monthDays ? (31n * DAY + grid.cycle - 1n) / grid.cycle : 1n;
+      for (let width = initialWidth; ; width *= 2n) {
         const shift = cycles > width ? (cycles - width) * grid.cycle : 0n;
         months = this.monthIndex(shift);
         if (!shift || months.rank(lower) > 0) break;
@@ -426,11 +437,21 @@ export class ZonedDaySource {
     }
     const rankAt = (stamp: bigint, cap?: number) => months ? months.rank(stamp, cap) : Number(grid.nominalRank(stamp));
     const stampAt = (rank: number) => months ? months.stamp(rank) : grid.stampAt(BigInt(rank));
+    if (this.tzid === 'UTC') {
+      const zone = {
+        rank: rankAt,
+        at: (rank: number) => Temporal.Instant.fromEpochNanoseconds(stampAt(rank)).toZonedDateTimeISO('UTC'),
+      };
+      this.local = { from: bound, zone };
+      return zone;
+    }
     // Include the predecessor even when the most recent slot is weeks
     // away. Local offsets are strictly smaller than one day.
     const previous = rankAt(lower) - 1;
     const anchor = previous < 0 ? grid.origin : stampAt(previous);
-    const zone = new CalendarZoneIndex(this.tzid, false, anchor, rankAt, stampAt, months ? undefined : grid.cycle);
+    // The initial offset is usable until the next transition. A whole-day
+    // gap only repeats the same slots if it preserves the date filter too.
+    const zone = new CalendarZoneIndex(this.tzid, false, anchor, rankAt, stampAt, this.repeat);
     this.local = { from: bound, zone };
     return zone;
   }

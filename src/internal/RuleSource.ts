@@ -1837,7 +1837,7 @@ class CalendarRuleSource implements SourceQuery {
   private get indexed(): CalendarCountSource | PeriodicCountSource | ZonedDaySource | null {
     if (this.calendarIndex !== undefined) return this.calendarIndex;
     const spec = this.spec;
-    if (spec.count === undefined && (spec.tzid === 'UTC' || (spec.freq !== 'DAILY' && spec.freq !== 'WEEKLY'))) {
+    if (spec.count === undefined && spec.freq !== 'WEEKLY' && spec.freq !== 'DAILY') {
       return this.calendarIndex = null;
     }
     if (spec.freq === 'MONTHLY' || spec.freq === 'YEARLY') {
@@ -1851,8 +1851,8 @@ class CalendarRuleSource implements SourceQuery {
     if (index instanceof ZonedDaySource && bound.epochNanoseconds > index.limit) return null;
     // At either Temporal extreme a weekly month query can fail when its
     // bound is projected onto the local calendar, even after COUNT ends.
-    if (this.spec.freq === 'WEEKLY' && this.spec.count !== undefined &&
-        (this.spec.bymonth?.length || this.spec.bymonthday?.length) &&
+    if (this.spec.freq === 'WEEKLY' &&
+        (this.spec.bymonthday?.length || (this.spec.count !== undefined && this.spec.bymonth?.length)) &&
         (bound.epochNanoseconds > MAX_WITH_OFFSET || lower.epochNanoseconds < -MAX_WITH_OFFSET)) return null;
     return index;
   }

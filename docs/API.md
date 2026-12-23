@@ -99,8 +99,15 @@ instant. Full enumeration and the open preview retain calendar traversal.
 These queries support plain `BYDAY`, clock selectors and `BYSETPOS`.
 Daily rules also support `BYMONTH` and signed `BYMONTHDAY`. Weekly rules
 can filter by `BYMONTH` alone or with weekday and clock selectors.
-Open and `UNTIL` weekly rules use the general search for `BYMONTHDAY`
-or for `BYMONTH` combined with `BYSETPOS`.
+
+In UTC and named zones, open and `UNTIL` weekly rules with `BYMONTHDAY`
+can seek directly, including negative days and combinations with `BYMONTH`
+and `BYSETPOS`. The engine starts near the query and looks back for a
+predecessor when needed. For example, with `BYMONTH=2;BYMONTHDAY=29`,
+the matches on either side of 2100 are in 2096 and 2104. The open preview
+and full enumeration still use calendar traversal. Without `BYMONTHDAY`,
+weekly `BYMONTH` combined with `BYSETPOS` retains the general search for
+open and `UNTIL` rules.
 
 Eligible ISO rules with a positive `COUNT` also support direct access
 at all seven frequencies in UTC or a named time zone.
@@ -141,7 +148,7 @@ The index grows on demand until the requested boundary, the count limit
 or the first repeat of the grid in the Gregorian calendar.
 
 Weekly rules with `COUNT` support `BYMONTH`, signed `BYMONTHDAY` or both.
-They keep the week sequence defined by `WKST` and `INTERVAL`. With
+All weekly queries keep the week sequence defined by `WKST` and `INTERVAL`. With
 `BYMONTHDAY`, all days of each active week are eligible unless `BYDAY`
 restricts them. Without either day selector, the rule inherits the weekday
 of `DTSTART`. For example, `BYMONTH=2;BYMONTHDAY=29,-1` selects the last

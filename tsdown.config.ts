@@ -12,4 +12,5 @@ export default {
   format: 'esm',
   outDir: 'dist',
   sourcemap: true,
+  outputOptions: { sourcemapExcludeSources: true },
 };

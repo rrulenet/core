@@ -423,23 +423,14 @@ function emitForPeriod(periodBase: Temporal.ZonedDateTime, spec: RuleSpec, budge
   }
 }
 
+const PERIOD_UNITS = {
+  YEARLY: 'years', MONTHLY: 'months', WEEKLY: 'weeks', DAILY: 'days',
+  HOURLY: 'hours', MINUTELY: 'minutes', SECONDLY: 'seconds',
+} as const;
+
 function advancePeriod(current: Temporal.ZonedDateTime, spec: RuleSpec): Temporal.ZonedDateTime {
-  switch (spec.freq) {
-    case 'YEARLY':
-      return current.add({ years: spec.interval }).with({ month: 1, day: 1 });
-    case 'MONTHLY':
-      return current.add({ months: spec.interval }).with({ day: 1 });
-    case 'WEEKLY':
-      return current.add({ weeks: spec.interval });
-    case 'DAILY':
-      return current.add({ days: spec.interval });
-    case 'HOURLY':
-      return current.add({ hours: spec.interval });
-    case 'MINUTELY':
-      return current.add({ minutes: spec.interval });
-    case 'SECONDLY':
-      return current.add({ seconds: spec.interval });
-  }
+  const next = current.add({ [PERIOD_UNITS[spec.freq]]: spec.interval });
+  return spec.freq === 'YEARLY' || spec.freq === 'MONTHLY' ? periodLowerBound(next, spec) : next;
 }
 
 function isOnInterval(date: Temporal.ZonedDateTime, spec: RuleSpec): boolean {
@@ -463,32 +454,17 @@ function isOnInterval(date: Temporal.ZonedDateTime, spec: RuleSpec): boolean {
       const days = start.until(current, { largestUnit: 'days' }).days;
       return days >= 0 && days % spec.interval === 0;
     }
-    case 'HOURLY': {
-      const hours = spec.dtstart.until(date, { largestUnit: 'hours' }).hours;
-      return hours >= 0 && hours % spec.interval === 0;
-    }
-    case 'MINUTELY': {
-      const minutes = spec.dtstart.until(date, { largestUnit: 'minutes' }).minutes;
-      return minutes >= 0 && minutes % spec.interval === 0;
-    }
-    case 'SECONDLY': {
-      const seconds = spec.dtstart.until(date, { largestUnit: 'seconds' }).seconds;
-      return seconds >= 0 && seconds % spec.interval === 0;
+    default: {
+      const unit = PERIOD_UNITS[spec.freq];
+      const elapsed = spec.dtstart.until(date, { largestUnit: unit })[unit];
+      return elapsed >= 0 && elapsed % spec.interval === 0;
     }
   }
 }
 
 function hasSparseSubdailyCalendarFilters(spec: RuleSpec): boolean {
-  if (!['HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq)) return false;
-  if (spec.bysetpos?.length) return false;
-  if (spec.byhour?.length || spec.byminute?.length || spec.bysecond?.length) return false;
-  return Boolean(
-    spec.bymonth?.length ||
-      spec.bymonthday?.length ||
-      spec.byyearday?.length ||
-      spec.byweekno?.length ||
-      spec.byweekday?.length,
-  );
+  return needsWideSearch(spec) && !spec.bysetpos?.length &&
+    !spec.byhour?.length && !spec.byminute?.length && !spec.bysecond?.length;
 }
 
 function needsWideSearch(spec: RuleSpec): boolean {
@@ -527,159 +503,30 @@ function hasSimpleOpenEndedCadence(spec: RuleSpec): boolean {
   );
 }
 
-function simpleCadenceBetween(
-  spec: RuleSpec,
-  after: Temporal.Instant,
-  before: Temporal.Instant,
-  inc: boolean,
-): Temporal.ZonedDateTime[] {
+function cursorNearLower(spec: RuleSpec, after: Temporal.Instant): Temporal.ZonedDateTime {
+  const unit = PERIOD_UNITS[spec.freq];
   const lower = after.toZonedDateTimeISO(spec.tzid);
-  const upper = before.toZonedDateTimeISO(spec.tzid);
-  let step = 0;
-
-  switch (spec.freq) {
-    case 'YEARLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'years' }).years / spec.interval));
-      break;
-    case 'MONTHLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'months' }).months / spec.interval));
-      break;
-    case 'DAILY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'days' }).days / spec.interval));
-      break;
-    case 'WEEKLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'weeks' }).weeks / spec.interval));
-      break;
-    case 'HOURLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'hours' }).hours / spec.interval));
-      break;
-    case 'MINUTELY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'minutes' }).minutes / spec.interval));
-      break;
-    case 'SECONDLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'seconds' }).seconds / spec.interval));
-      break;
-    default:
-      return [];
-  }
-
-  let cursor = spec.dtstart;
-  if (step > 0) {
-    switch (spec.freq) {
-      case 'YEARLY':
-        cursor = spec.dtstart.add({ years: spec.interval * step });
-        break;
-      case 'MONTHLY':
-        cursor = spec.dtstart.add({ months: spec.interval * step });
-        break;
-      default:
-        cursor = advancePeriod(spec.dtstart, { ...spec, interval: spec.interval * step });
-        break;
-    }
-  }
-
-  const out: Temporal.ZonedDateTime[] = [];
-  while (true) {
-    const instant = cursor.toInstant();
-    const lowerOk = inc ? Temporal.Instant.compare(instant, after) >= 0 : Temporal.Instant.compare(instant, after) > 0;
-    const upperOk = inc ? Temporal.Instant.compare(instant, before) <= 0 : Temporal.Instant.compare(instant, before) < 0;
-
-    if (!upperOk) break;
-    if (lowerOk) out.push(cursor);
-    switch (spec.freq) {
-      case 'YEARLY':
-        cursor = cursor.add({ years: spec.interval });
-        break;
-      case 'MONTHLY':
-        cursor = cursor.add({ months: spec.interval });
-        break;
-      default:
-        cursor = advancePeriod(cursor, spec);
-        break;
-    }
-  }
-
-  return out;
+  const elapsed = spec.dtstart.until(lower, { largestUnit: unit })[unit];
+  const steps = Math.floor(elapsed / spec.interval);
+  return steps > 0 ? spec.dtstart.add({ [unit]: steps * spec.interval }) : spec.dtstart;
 }
 
-function simpleCadenceAfter(
+// Unlike period expansion, a cadence advances from the previous occurrence,
+// including its constrained day when a month is shorter.
+function* simpleCadence(
   spec: RuleSpec,
   after: Temporal.Instant,
   inc: boolean,
-): Temporal.ZonedDateTime | null {
-  const lower = after.toZonedDateTimeISO(spec.tzid);
-  let step = 0;
-
-  switch (spec.freq) {
-    case 'YEARLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'years' }).years / spec.interval));
-      break;
-    case 'MONTHLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'months' }).months / spec.interval));
-      break;
-    case 'DAILY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'days' }).days / spec.interval));
-      break;
-    case 'WEEKLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'weeks' }).weeks / spec.interval));
-      break;
-    case 'HOURLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'hours' }).hours / spec.interval));
-      break;
-    case 'MINUTELY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'minutes' }).minutes / spec.interval));
-      break;
-    case 'SECONDLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'seconds' }).seconds / spec.interval));
-      break;
-    default:
-      return null;
+  before?: Temporal.Instant,
+): Generator<Temporal.ZonedDateTime> {
+  const lower = after.epochNanoseconds;
+  const upper = before?.epochNanoseconds;
+  const step = { [PERIOD_UNITS[spec.freq]]: spec.interval };
+  for (let cursor = cursorNearLower(spec, after); ; cursor = cursor.add(step)) {
+    const instant = cursor.epochNanoseconds;
+    if (upper !== undefined && (inc ? instant > upper : instant >= upper)) return;
+    if (inc ? instant >= lower : instant > lower) yield cursor;
   }
-
-  let cursor = spec.dtstart;
-  if (step > 0) {
-    switch (spec.freq) {
-      case 'YEARLY':
-        cursor = spec.dtstart.add({ years: spec.interval * step });
-        break;
-      case 'MONTHLY':
-        cursor = spec.dtstart.add({ months: spec.interval * step });
-        break;
-      default:
-        cursor = advancePeriod(spec.dtstart, { ...spec, interval: spec.interval * step });
-        break;
-    }
-  }
-
-  while (true) {
-    const cmp = Temporal.Instant.compare(cursor.toInstant(), after);
-    if (inc ? cmp >= 0 : cmp > 0) return cursor;
-    switch (spec.freq) {
-      case 'YEARLY':
-        cursor = cursor.add({ years: spec.interval });
-        break;
-      case 'MONTHLY':
-        cursor = cursor.add({ months: spec.interval });
-        break;
-      default:
-        cursor = advancePeriod(cursor, spec);
-        break;
-    }
-  }
-}
-
-function simpleCadenceBefore(
-  spec: RuleSpec,
-  before: Temporal.Instant,
-  inc: boolean,
-): Temporal.ZonedDateTime | null {
-  const values = simpleCadenceBetween(
-    spec,
-    spec.dtstart.subtract({ seconds: 1 }).toInstant(),
-    before,
-    inc,
-  );
-  return values.length ? values[values.length - 1]! : null;
 }
 
 function hasBoundedSubdailySearchCandidate(spec: RuleSpec): boolean {
@@ -688,69 +535,6 @@ function hasBoundedSubdailySearchCandidate(spec: RuleSpec): boolean {
     !spec.bysetpos?.length &&
     ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq)
   );
-}
-
-function subdailyCursorNearLower(spec: RuleSpec, lower: Temporal.ZonedDateTime): Temporal.ZonedDateTime {
-  let step = 0;
-
-  switch (spec.freq) {
-    case 'HOURLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'hours' }).hours / spec.interval));
-      return spec.dtstart.add({ hours: spec.interval * step });
-    case 'MINUTELY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'minutes' }).minutes / spec.interval));
-      return spec.dtstart.add({ minutes: spec.interval * step });
-    case 'SECONDLY':
-      step = Math.max(0, Math.floor(spec.dtstart.until(lower, { largestUnit: 'seconds' }).seconds / spec.interval));
-      return spec.dtstart.add({ seconds: spec.interval * step });
-    default:
-      return spec.dtstart;
-  }
-}
-
-function boundedSubdailyBetween(
-  spec: RuleSpec,
-  after: Temporal.Instant,
-  before: Temporal.Instant,
-  inc: boolean,
-): Temporal.ZonedDateTime[] {
-  const lower = after.toZonedDateTimeISO(spec.tzid);
-  const upper = before.toZonedDateTimeISO(spec.tzid);
-  let cursor = subdailyCursorNearLower(spec, lower);
-  const out: Temporal.ZonedDateTime[] = [];
-  let safety = 0;
-
-  while (safety < 1_000_000) {
-    safety += 1;
-    const candidates = subdailyCandidatesForPeriod(cursor, spec);
-    let shouldStop = false;
-
-    for (const candidate of candidates) {
-      const instant = candidate.toInstant();
-      const lowerOk = inc ? Temporal.Instant.compare(instant, after) >= 0 : Temporal.Instant.compare(instant, after) > 0;
-      const upperOk = inc ? Temporal.Instant.compare(instant, before) <= 0 : Temporal.Instant.compare(instant, before) < 0;
-
-      if (!upperOk && Temporal.Instant.compare(instant, before) > 0) {
-        shouldStop = true;
-        break;
-      }
-      if (
-        lowerOk &&
-        upperOk &&
-        Temporal.ZonedDateTime.compare(candidate, spec.dtstart) >= 0 &&
-        (!spec.until || Temporal.ZonedDateTime.compare(candidate, spec.until) <= 0) &&
-        matches(candidate, spec) &&
-        matchesTimeSelectors(candidate, spec)
-      ) {
-        out.push(candidate);
-      }
-    }
-
-    if (shouldStop) break;
-    cursor = addByFreq(cursor, spec);
-  }
-
-  return dedupeByInstant(out);
 }
 
 function matchesTimeSelectors(date: Temporal.ZonedDateTime, spec: RuleSpec): boolean {
@@ -782,51 +566,34 @@ function subdailyCandidatesForPeriod(
   }
 }
 
-function boundedSubdailyAfter(
+function* boundedSubdaily(
   spec: RuleSpec,
   after: Temporal.Instant,
   inc: boolean,
-): Temporal.ZonedDateTime | null {
-  if (hasMinutelyWindowSearchCandidate(spec)) {
-    return minutelyWindowAfter(spec, after, inc);
-  }
-
-  const lower = after.toZonedDateTimeISO(spec.tzid);
-  let cursor = subdailyCursorNearLower(spec, lower);
-  let safety = 0;
-
-  while (safety < 1_000_000) {
-    safety += 1;
+  before?: Temporal.Instant,
+): Generator<Temporal.ZonedDateTime> {
+  const lower = after.epochNanoseconds;
+  const upper = before?.epochNanoseconds;
+  const start = spec.dtstart.epochNanoseconds;
+  const until = spec.until?.epochNanoseconds;
+  const step = { [PERIOD_UNITS[spec.freq]]: spec.interval };
+  let cursor = cursorNearLower(spec, after);
+  for (let i = 0; i < 1_000_000; i++, cursor = cursor.add(step)) {
     const candidates = subdailyCandidatesForPeriod(cursor, spec);
-    candidates.sort(compareByInstant);
-
+    // after() needs the first chronological match. Window results are
+    // sorted and deduplicated together by the caller.
+    if (!before) candidates.sort(compareByInstant);
     for (const candidate of candidates) {
-      const cmp = Temporal.Instant.compare(candidate.toInstant(), after);
-      if (
-        (inc ? cmp >= 0 : cmp > 0) &&
-        Temporal.ZonedDateTime.compare(candidate, spec.dtstart) >= 0 &&
-        (!spec.until || Temporal.ZonedDateTime.compare(candidate, spec.until) <= 0) &&
-        matches(candidate, spec) &&
-        matchesTimeSelectors(candidate, spec)
-      ) {
-        return candidate;
+      const instant = candidate.epochNanoseconds;
+      if (upper !== undefined && instant > upper) return;
+      if (until !== undefined && instant > until) {
+        if (!before) return;
+        continue;
       }
-      if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) return null;
+      if (instant < start || instant < lower || (!inc && (instant === lower || instant === upper))) continue;
+      if (matches(candidate, spec) && matchesTimeSelectors(candidate, spec)) yield candidate;
     }
-
-    cursor = addByFreq(cursor, spec);
   }
-
-  return null;
-}
-
-function hasMinutelyWindowSearchCandidate(spec: RuleSpec): boolean {
-  return (
-    spec.freq === 'MINUTELY' &&
-    spec.count === undefined &&
-    !spec.bysetpos?.length &&
-    Boolean(spec.byhour?.length)
-  );
 }
 
 function range(end: number): number[] {
@@ -990,125 +757,6 @@ function buildRscaleMonthDate(
   return null;
 }
 
-function allCalendarRscaleYearlySimple(spec: RuleSpec, calendarId: string, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  const seed = spec.dtstart.withCalendar(calendarId);
-  const seedDate = seed.toPlainDate();
-  const monthCodes = spec.bymonth?.length
-    ? spec.bymonth.map(byMonthTokenMonthCode).filter(Boolean) as string[]
-    : [seedDate.monthCode];
-  const daySpecifiers = spec.bymonthday?.length ? spec.bymonthday : [seedDate.day];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = seed;
-
-  while (safety < 10000) {
-    safety += 1;
-    const targetYear = cursor.toPlainDate().year;
-    const candidates = monthCodes.flatMap((monthCode) => (
-      daySpecifiers
-        .map((daySpecifier) => buildRscaleMonthDate(seed, targetYear, monthCode, daySpecifier, spec))
-        .filter(Boolean) as Temporal.ZonedDateTime[]
-    )).map((candidate) => withPreservedTime(candidate, seed));
-
-    for (const candidate of candidates.sort(compareByInstant)) {
-      if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) < 0) continue;
-      if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) {
-        return dedupeByInstant(out);
-      }
-      budget.spend();
-      out.push(candidate);
-      emitted += 1;
-      if (spec.count !== undefined && emitted >= spec.count) {
-        return dedupeByInstant(out);
-      }
-    }
-
-    cursor = cursor.add({ years: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(cursor, spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
-function allHebrewRscaleYearlySimple(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  return allCalendarRscaleYearlySimple(spec, 'hebrew', budget);
-}
-
-function allHebrewRscaleYearlyByWeekNoAndWeekday(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let yearCursor = spec.dtstart.withCalendar('hebrew').with({ month: 1, day: 1 });
-
-  while (safety < 10000) {
-    safety += 1;
-
-    const hebrewYear = yearCursor.toPlainDate().withCalendar('hebrew').year;
-    let candidate = yearCursor;
-    while (candidate.toPlainDate().withCalendar('hebrew').year === hebrewYear) {
-      if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) >= 0 && matchesHebrewByWeekNoAndWeekday(candidate, spec)) {
-        if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) {
-          return dedupeByInstant(out);
-        }
-        budget.spend();
-        out.push(candidate);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) {
-          return dedupeByInstant(out);
-        }
-      }
-      candidate = candidate.add({ days: 1 });
-    }
-
-    yearCursor = yearCursor.add({ years: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(yearCursor, spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
-function allHebrewRscaleMonthlySimple(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = spec.dtstart.withCalendar('hebrew');
-  const seedDay = cursor.toPlainDate().day;
-
-  while (safety < 10000) {
-    safety += 1;
-
-    const monthCode = cursor.toPlainDate().monthCode;
-    if (!spec.bymonth?.length || spec.bymonth.some((token) => monthCodeMatchesToken(monthCode, token))) {
-      const daySpecifiers = spec.bymonthday?.length ? spec.bymonthday : [seedDay];
-      const candidates = daySpecifiers
-        .map((daySpecifier) => buildRscaleMonthDate(spec.dtstart.withCalendar('hebrew'), cursor.toPlainDate().year, monthCode, daySpecifier, spec))
-        .filter(Boolean) as Temporal.ZonedDateTime[];
-
-      for (const candidate of candidates.map((value) => withPreservedTime(value, spec.dtstart.withCalendar('hebrew'))).sort(compareByInstant)) {
-        if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) < 0) continue;
-        if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) {
-          return dedupeByInstant(out);
-        }
-        budget.spend();
-        out.push(candidate);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) {
-          return dedupeByInstant(out);
-        }
-      }
-    }
-
-    cursor = cursor.add({ months: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(cursor, spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
 function matchesHebrewMonthDay(date: Temporal.ZonedDateTime, spec: RuleSpec): boolean {
   if (!spec.bymonthday?.length) return false;
   const hebrewDate = date.toPlainDate().withCalendar('hebrew');
@@ -1116,42 +764,6 @@ function matchesHebrewMonthDay(date: Temporal.ZonedDateTime, spec: RuleSpec): bo
     if (value > 0) return hebrewDate.day === value;
     return hebrewDate.day === hebrewDate.daysInMonth + value + 1;
   });
-}
-
-function matchesHebrewYearDay(date: Temporal.ZonedDateTime, spec: RuleSpec): boolean {
-  if (!spec.byyearday?.length) return false;
-  const hebrewDate = date.toPlainDate().withCalendar('hebrew');
-  return spec.byyearday.some((value) => {
-    if (value > 0) return hebrewDate.dayOfYear === value;
-    return hebrewDate.dayOfYear === hebrewDate.daysInYear + value + 1;
-  });
-}
-
-function allHebrewRscaleDailyByMonthDay(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = spec.dtstart.withCalendar('hebrew');
-
-  while (safety < 100000) {
-    safety += 1;
-
-    if (!spec.until || Temporal.ZonedDateTime.compare(cursor, spec.until) <= 0) {
-      if (Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 && matchesHebrewMonthDay(cursor, spec)) {
-        budget.spend();
-        out.push(cursor);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    } else {
-      break;
-    }
-
-    cursor = cursor.add({ days: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-  }
-
-  return dedupeByInstant(out);
 }
 
 function matchesCalendarYearDay(
@@ -1165,107 +777,6 @@ function matchesCalendarYearDay(
     if (value > 0) return calendarDate.dayOfYear === value;
     return calendarDate.dayOfYear === calendarDate.daysInYear + value + 1;
   });
-}
-
-function allCalendarRscaleDailyByYearDay(spec: RuleSpec, calendarId: string, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = spec.dtstart.withCalendar(calendarId);
-
-  while (safety < 100000) {
-    safety += 1;
-
-    if (!spec.until || Temporal.ZonedDateTime.compare(cursor, spec.until) <= 0) {
-      if (Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 && matchesCalendarYearDay(cursor, spec, calendarId)) {
-        budget.spend();
-        out.push(cursor);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    } else {
-      break;
-    }
-
-    cursor = cursor.add({ days: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
-function allHebrewRscaleMonthlyByWeekday(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let monthCursor = spec.dtstart.withCalendar('hebrew').with({ day: 1 });
-
-  while (safety < 10000) {
-    safety += 1;
-
-    const hebrewMonth = monthCursor.toPlainDate().withCalendar('hebrew');
-    for (let day = 1; day <= hebrewMonth.daysInMonth; day += 1) {
-      const candidate = monthCursor.with({ day });
-      if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) < 0) continue;
-      if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) {
-        return dedupeByInstant(out);
-      }
-      if (matchesByWeekday(candidate, spec)) {
-        budget.spend();
-        out.push(candidate);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) {
-          return dedupeByInstant(out);
-        }
-      }
-    }
-
-    monthCursor = monthCursor.add({ months: spec.interval });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-    if (spec.until && Temporal.ZonedDateTime.compare(monthCursor, spec.until) > 0) break;
-  }
-
-  return dedupeByInstant(out);
-}
-
-function addByFreq(date: Temporal.ZonedDateTime, spec: RuleSpec): Temporal.ZonedDateTime {
-  switch (spec.freq) {
-    case 'HOURLY':
-      return date.add({ hours: spec.interval });
-    case 'MINUTELY':
-      return date.add({ minutes: spec.interval });
-    case 'SECONDLY':
-      return date.add({ seconds: spec.interval });
-    default:
-      return date;
-  }
-}
-
-function allCalendarRscaleSubdailyByYearDay(spec: RuleSpec, calendarId: string, budget: CandidateBudget): Temporal.ZonedDateTime[] {
-  const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = spec.dtstart;
-
-  while (safety < 100000) {
-    safety += 1;
-
-    if (!spec.until || Temporal.ZonedDateTime.compare(cursor, spec.until) <= 0) {
-      if (Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 && matchesCalendarYearDay(cursor, spec, calendarId)) {
-        budget.spend();
-        out.push(cursor);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    } else {
-      break;
-    }
-
-    cursor = addByFreq(cursor, spec);
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
-  }
-
-  return dedupeByInstant(out);
 }
 
 function hebrewWeekIndex(
@@ -1294,30 +805,161 @@ function matchesHebrewByWeekNoAndWeekday(date: Temporal.ZonedDateTime, spec: Rul
   return spec.byweekno.includes(info.week);
 }
 
-function allHebrewRscaleDailyLikeWeekNo(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+function previewComplete(spec: RuleSpec, size: number): boolean {
+  return spec.count === undefined && !spec.until && size >= OPEN_PREVIEW_SIZE;
+}
+
+// Check COUNT before deduplication (SKIP can map several selectors to one
+// instant), but finish the current period before truncating an open preview.
+function collectRscalePeriods(
+  spec: RuleSpec,
+  budget: CandidateBudget,
+  cursor: Temporal.ZonedDateTime,
+  candidates: (period: Temporal.ZonedDateTime) => Iterable<Temporal.ZonedDateTime>,
+): Temporal.ZonedDateTime[] {
   const out: Temporal.ZonedDateTime[] = [];
-  let emitted = 0;
-  let safety = 0;
-  let cursor = spec.dtstart;
-
-  while (safety < 100000) {
-    safety += 1;
-
-    if (!spec.until || Temporal.ZonedDateTime.compare(cursor, spec.until) <= 0) {
-      if (Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 && matchesHebrewByWeekNoAndWeekday(cursor, spec)) {
-        budget.spend();
-        out.push(cursor);
-        emitted += 1;
-        if (spec.count !== undefined && emitted >= spec.count) break;
-      }
-    } else {
-      break;
+  const step = { [PERIOD_UNITS[spec.freq]]: spec.interval };
+  for (let i = 0; i < 10_000; i++) {
+    for (const candidate of candidates(cursor)) {
+      if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) < 0) continue;
+      if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) return dedupeByInstant(out);
+      budget.spend();
+      out.push(candidate);
+      if (spec.count !== undefined && out.length >= spec.count) return dedupeByInstant(out);
     }
+    cursor = cursor.add(step);
+    if (previewComplete(spec, out.length)) break;
+    if (spec.until && Temporal.ZonedDateTime.compare(cursor, spec.until) > 0) break;
+  }
+  return dedupeByInstant(out);
+}
 
-    cursor = cursor.add({ days: 1 });
-    if (spec.count === undefined && !spec.until && out.length > 512) break;
+function allRscalePeriods(spec: RuleSpec, calendarId: string, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+  const seed = spec.dtstart.withCalendar(calendarId);
+  const yearly = spec.freq === 'YEARLY';
+  const weekdays = spec.byweekday?.length && spec.byweekday.every(entry => entry.ordinal === undefined);
+  if (calendarId === 'hebrew' && weekdays) {
+    if (yearly && spec.byweekno?.length) {
+      return collectRscalePeriods(spec, budget, seed.with({ month: 1, day: 1 }), function* (start) {
+        const year = start.year;
+        for (let day = start; day.year === year; day = day.add({ days: 1 })) {
+          if (matchesHebrewByWeekNoAndWeekday(day, spec)) yield day;
+        }
+      });
+    }
+    if (!yearly && !spec.bymonthday?.length && !spec.bysetpos?.length) {
+      return collectRscalePeriods(spec, budget, seed.with({ day: 1 }), function* (start) {
+        const days = start.daysInMonth;
+        for (let day = 1; day <= days; day++) {
+          const candidate = start.with({ day });
+          if (matchesByWeekday(candidate, spec)) yield candidate;
+        }
+      });
+    }
   }
 
+  const days = spec.bymonthday?.length ? spec.bymonthday : [seed.day];
+  const months = yearly && spec.bymonth?.length ? spec.bymonth.map(byMonthTokenMonthCode) : [seed.monthCode];
+  return collectRscalePeriods(spec, budget, seed, cursor => {
+    const candidates: Temporal.ZonedDateTime[] = [];
+    const year = cursor.year;
+    for (const code of yearly ? months : [cursor.monthCode]) {
+      if (!code || (!yearly && spec.bymonth?.length && !spec.bymonth.some(token => monthCodeMatchesToken(code, token)))) continue;
+      for (const day of days) {
+        const date = buildRscaleMonthDate(seed, year, code, day, spec);
+        if (date) candidates.push(withPreservedTime(date, seed));
+      }
+    }
+    return candidates.sort(compareByInstant);
+  });
+}
+
+function collectRscaleSteps(
+  spec: RuleSpec,
+  budget: CandidateBudget,
+  cursor: Temporal.ZonedDateTime,
+  step: Temporal.DurationLike,
+  accepts: (date: Temporal.ZonedDateTime, spec: RuleSpec) => boolean,
+): Temporal.ZonedDateTime[] {
+  const out: Temporal.ZonedDateTime[] = [];
+  for (let i = 0; i < 100_000; i++) {
+    if (spec.until && Temporal.ZonedDateTime.compare(cursor, spec.until) > 0) break;
+    if (Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 && accepts(cursor, spec)) {
+      budget.spend();
+      out.push(cursor);
+      if (spec.count !== undefined && out.length >= spec.count) break;
+    }
+    cursor = cursor.add(step);
+    if (previewComplete(spec, out.length)) break;
+  }
+  return dedupeByInstant(out);
+}
+
+function allRscale(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] | undefined {
+  const calendar = rscaleCalendarId(spec);
+  if (!calendar) return;
+  const { freq, dtstart, interval } = spec;
+  if (freq === 'YEARLY' || (freq === 'MONTHLY' && calendar === 'hebrew')) {
+    return allRscalePeriods(spec, calendar, budget);
+  }
+  if (calendar === 'hebrew' && freq === 'DAILY' && spec.bymonthday?.length) {
+    return collectRscaleSteps(spec, budget, dtstart.withCalendar(calendar), { days: interval }, matchesHebrewMonthDay);
+  }
+  if (calendar === 'hebrew' && freq === 'MINUTELY' && interval === 1440 && spec.byweekno?.length && spec.byweekday?.length) {
+    // Keep local time across offset changes for this day-based week search.
+    return collectRscaleSteps(spec, budget, dtstart, { days: 1 }, matchesHebrewByWeekNoAndWeekday);
+  }
+  if (((freq === 'DAILY' && calendar === 'indian') || ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(freq)) &&
+      spec.byyearday?.length && !spec.bymonth?.length && !spec.bymonthday?.length &&
+      !spec.byweekno?.length && !spec.byweekday?.length && !spec.bysetpos?.length) {
+    const start = freq === 'DAILY' ? dtstart.withCalendar(calendar) : dtstart;
+    return collectRscaleSteps(spec, budget, start, { [PERIOD_UNITS[freq]]: interval },
+      date => matchesCalendarYearDay(date, spec, calendar));
+  }
+}
+
+
+function allByPeriod(spec: RuleSpec, budget: CandidateBudget): Temporal.ZonedDateTime[] {
+  const out: Temporal.ZonedDateTime[] = [];
+  let cursor = spec.dtstart;
+  const maxIterations = needsWideSearch(spec) ? 1_000_000 : 10_000;
+
+  if (spec.byweekno?.length && ['DAILY', 'HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq)) {
+    const targetWeek = [...spec.byweekno].sort((a, b) => a - b)[0]!;
+
+    for (let year = spec.dtstart.year; year <= spec.dtstart.year + 5; year += 1) {
+      let date = spec.dtstart.with({ year, month: 1, day: 1, hour: 0, minute: 0, second: 0 });
+      while (date.year === year) {
+        const candidate = withPreservedTime(date, spec.dtstart);
+        if (matchesByWeekNo(candidate, spec) && matches(candidate, spec)) {
+          if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) >= 0) {
+            cursor = candidate;
+            break;
+          }
+        }
+        date = date.add({ days: 1 });
+      }
+      if (
+        Temporal.ZonedDateTime.compare(cursor, spec.dtstart) >= 0 &&
+        matchesByWeekNo(cursor, spec) &&
+        weekNumber(cursor, spec.wkst).week === targetWeek
+      ) {
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i < maxIterations; i++) {
+    for (const candidate of emitForPeriod(cursor, spec, budget)) {
+      if (Temporal.ZonedDateTime.compare(candidate, spec.dtstart) < 0) continue;
+      if (spec.until && Temporal.ZonedDateTime.compare(candidate, spec.until) > 0) return dedupeByInstant(out);
+      out.push(candidate);
+      if (spec.count !== undefined && out.length >= spec.count) return dedupeByInstant(out);
+    }
+    if (previewComplete(spec, out.length)) break;
+    cursor = advancePeriod(cursor, spec);
+    if (spec.until && Temporal.ZonedDateTime.compare(periodLowerBound(cursor, spec), spec.until) > 0) break;
+  }
   return dedupeByInstant(out);
 }
 
@@ -1329,6 +971,8 @@ export class RuleSource implements SourceQuery {
   constructor(private readonly spec: RuleSpec) {
     // Gregorian SKIP participates in the same ranked traversal as other
     // Gregorian selectors. Other calendar systems retain their own month codes.
+    // Dispatch is fixed at construction, but the fallback still reads the
+    // caller's mutable RuleSpec. Later queries can see any frequency.
     this.calendar = spec.rscale && spec.rscale !== 'GREGORIAN' && ['MONTHLY', 'YEARLY'].includes(spec.freq)
       ? null : new CalendarRuleSource(spec);
   }
@@ -1342,12 +986,8 @@ export class RuleSource implements SourceQuery {
   private allSparseSubdaily(budget: CandidateBudget): Temporal.ZonedDateTime[] {
     const out: Temporal.ZonedDateTime[] = [];
     let dayCursor = this.spec.dtstart.with({ hour: 0, minute: 0, second: 0 });
-    let emitted = 0;
-    let safety = 0;
 
-    while (safety < 10000) {
-      safety += 1;
-
+    for (let i = 0; i < 10_000; i++) {
       if (this.spec.until && Temporal.ZonedDateTime.compare(dayCursor, this.spec.until) > 0) {
         break;
       }
@@ -1363,8 +1003,7 @@ export class RuleSource implements SourceQuery {
             }
             budget.spend();
             out.push(cursor);
-            emitted += 1;
-            if (this.spec.count !== undefined && emitted >= this.spec.count) {
+            if (this.spec.count !== undefined && out.length >= this.spec.count) {
               return dedupeSortedByInstant(out);
             }
           }
@@ -1372,7 +1011,7 @@ export class RuleSource implements SourceQuery {
         }
       }
 
-      if (this.spec.count === undefined && !this.spec.until && out.length > 512) break;
+      if (previewComplete(this.spec, out.length)) break;
       dayCursor = dayCursor.add({ days: 1 });
     }
 
@@ -1389,167 +1028,19 @@ export class RuleSource implements SourceQuery {
       budget.spend(this.allCache.length);
       return this.allCache;
     }
-    if (this.spec.count === 0) {
-      this.allCache = [];
-      return this.allCache;
-    }
-
-    let result: Temporal.ZonedDateTime[];
-    if (this.spec.rscale === 'HEBREW' && this.spec.freq === 'YEARLY') {
-      if (
-        this.spec.byweekno?.length &&
-        this.spec.byweekday?.length &&
-        this.spec.byweekday.every((entry) => entry.ordinal === undefined)
-      ) {
-        result = allHebrewRscaleYearlyByWeekNoAndWeekday(this.spec, budget);
-        this.allCache = result;
-        return result;
-      }
-      result = allHebrewRscaleYearlySimple(this.spec, budget);
-      this.allCache = result;
-      return result;
-    }
-    if (this.spec.rscale === 'CHINESE' && this.spec.freq === 'YEARLY') {
-      result = allCalendarRscaleYearlySimple(this.spec, 'chinese', budget);
-      this.allCache = result;
-      return result;
-    }
-    if (this.spec.rscale === 'INDIAN' && this.spec.freq === 'YEARLY') {
-      result = allCalendarRscaleYearlySimple(this.spec, 'indian', budget);
-      this.allCache = result;
-      return result;
-    }
-    if (this.spec.rscale === 'HEBREW' && this.spec.freq === 'DAILY' && this.spec.bymonthday?.length) {
-      result = allHebrewRscaleDailyByMonthDay(this.spec, budget);
-      this.allCache = result;
-      return result;
-    }
-    if (
-      this.spec.rscale === 'INDIAN' &&
-      this.spec.freq === 'DAILY' &&
-      this.spec.byyearday?.length &&
-      !this.spec.bymonth?.length &&
-      !this.spec.bymonthday?.length &&
-      !this.spec.byweekno?.length &&
-      !this.spec.byweekday?.length &&
-      !this.spec.bysetpos?.length
-    ) {
-      result = allCalendarRscaleDailyByYearDay(this.spec, 'indian', budget);
-      this.allCache = result;
-      return result;
-    }
-    if (this.spec.rscale === 'HEBREW' && this.spec.freq === 'MONTHLY') {
-      if (
-        this.spec.byweekday?.length &&
-        this.spec.byweekday.every((entry) => entry.ordinal === undefined) &&
-        !this.spec.bymonthday?.length &&
-        !this.spec.bysetpos?.length
-      ) {
-        result = allHebrewRscaleMonthlyByWeekday(this.spec, budget);
-        this.allCache = result;
-        return result;
-      }
-      result = allHebrewRscaleMonthlySimple(this.spec, budget);
-      this.allCache = result;
-      return result;
-    }
-    if (
-      ['HEBREW', 'INDIAN', 'CHINESE'].includes(this.spec.rscale ?? '') &&
-      ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(this.spec.freq) &&
-      this.spec.byyearday?.length &&
-      !this.spec.bymonth?.length &&
-      !this.spec.bymonthday?.length &&
-      !this.spec.byweekno?.length &&
-      !this.spec.byweekday?.length &&
-      !this.spec.bysetpos?.length
-    ) {
-      result = allCalendarRscaleSubdailyByYearDay(this.spec, rscaleCalendarId(this.spec)!, budget);
-      this.allCache = result;
-      return result;
-    }
-    if (
-      this.spec.rscale === 'HEBREW' &&
-      this.spec.freq === 'MINUTELY' &&
-      this.spec.interval === 1440 &&
-      this.spec.byweekno?.length &&
-      this.spec.byweekday?.length
-    ) {
-      result = allHebrewRscaleDailyLikeWeekNo(this.spec, budget);
-      this.allCache = result;
-      return result;
-    }
-
-    if (hasSparseSubdailyCalendarFilters(this.spec)) {
-      result = this.allSparseSubdaily(budget);
-      this.allCache = result;
-      return result;
-    }
-
-    const out: Temporal.ZonedDateTime[] = [];
-    let cursor = this.spec.dtstart;
-    let emitted = 0;
-    let safety = 0;
-    const maxIterations = needsWideSearch(this.spec) ? 1_000_000 : 10_000;
-
-    if (this.spec.byweekno?.length && ['DAILY', 'HOURLY', 'MINUTELY', 'SECONDLY'].includes(this.spec.freq)) {
-      const targetWeek = [...this.spec.byweekno].sort((a, b) => a - b)[0]!;
-
-      for (let year = this.spec.dtstart.year; year <= this.spec.dtstart.year + 5; year += 1) {
-        let date = this.spec.dtstart.with({ year, month: 1, day: 1, hour: 0, minute: 0, second: 0 });
-        while (date.year === year) {
-          const candidate = withPreservedTime(date, this.spec.dtstart);
-          if (matchesByWeekNo(candidate, this.spec) && matches(candidate, this.spec)) {
-            if (Temporal.ZonedDateTime.compare(candidate, this.spec.dtstart) >= 0) {
-              cursor = candidate;
-              break;
-            }
-          }
-          date = date.add({ days: 1 });
-        }
-        if (
-          Temporal.ZonedDateTime.compare(cursor, this.spec.dtstart) >= 0 &&
-          matchesByWeekNo(cursor, this.spec) &&
-          weekNumber(cursor, this.spec.wkst).week === targetWeek
-        ) {
-          break;
-        }
-      }
-    }
-
-    while (safety < maxIterations) {
-      safety += 1;
-      for (const candidate of emitForPeriod(cursor, this.spec, budget)) {
-        if (Temporal.ZonedDateTime.compare(candidate, this.spec.dtstart) < 0) continue;
-        if (this.spec.until && Temporal.ZonedDateTime.compare(candidate, this.spec.until) > 0) {
-          result = dedupeByInstant(out);
-          this.allCache = result;
-          return result;
-        }
-        out.push(candidate);
-        emitted += 1;
-        if (this.spec.count !== undefined && emitted >= this.spec.count) {
-          result = dedupeByInstant(out);
-          this.allCache = result;
-          return result;
-        }
-      }
-      if (this.spec.count === undefined && !this.spec.until && out.length > 512) break;
-      cursor = advancePeriod(cursor, this.spec);
-      if (this.spec.until && Temporal.ZonedDateTime.compare(periodLowerBound(cursor, this.spec), this.spec.until) > 0) break;
-    }
-
-    result = dedupeByInstant(out);
-    this.allCache = result;
-    return result;
+    const { spec } = this;
+    this.allCache = spec.count === 0 ? [] : allRscale(spec, budget) ??
+      (hasSparseSubdailyCalendarFilters(spec) ? this.allSparseSubdaily(budget) : allByPeriod(spec, budget));
+    return this.allCache;
   }
 
   between(after: Temporal.Instant, before: Temporal.Instant, inc: boolean, budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime[] {
     if (this.calendar) return this.calendar.between(after, before, inc, budget);
     if (hasSimpleOpenEndedCadence(this.spec)) {
-      return simpleCadenceBetween(this.spec, after, before, inc);
+      return [...simpleCadence(this.spec, after, inc, before)];
     }
     if (hasBoundedSubdailySearchCandidate(this.spec)) {
-      return boundedSubdailyBetween(this.spec, after, before, inc);
+      return dedupeByInstant([...boundedSubdaily(this.spec, after, inc, before)]);
     }
     return this.all(budget).filter((date) => {
       const instant = date.toInstant();
@@ -1566,10 +1057,11 @@ export class RuleSource implements SourceQuery {
   after(after: Temporal.Instant, inc: boolean, budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime | null {
     if (this.calendar) return this.calendar.after(after, inc, budget);
     if (hasSimpleOpenEndedCadence(this.spec)) {
-      return simpleCadenceAfter(this.spec, after, inc);
+      return simpleCadence(this.spec, after, inc).next().value ?? null;
     }
     if (hasBoundedSubdailySearchCandidate(this.spec)) {
-      return boundedSubdailyAfter(this.spec, after, inc);
+      if (this.spec.freq === 'MINUTELY' && this.spec.byhour?.length) return minutelyWindowAfter(this.spec, after, inc);
+      return boundedSubdaily(this.spec, after, inc).next().value ?? null;
     }
     if (this.spec.count === undefined) {
       return searchAfterByPeriod(this.spec, after, inc, budget);
@@ -1583,7 +1075,10 @@ export class RuleSource implements SourceQuery {
   before(before: Temporal.Instant, inc: boolean, budget: CandidateBudget = new CandidateBudget()): Temporal.ZonedDateTime | null {
     if (this.calendar) return this.calendar.before(before, inc, budget);
     if (hasSimpleOpenEndedCadence(this.spec)) {
-      return simpleCadenceBefore(this.spec, before, inc);
+      const after = this.spec.dtstart.subtract({ seconds: 1 }).toInstant();
+      let last: Temporal.ZonedDateTime | null = null;
+      for (const date of simpleCadence(this.spec, after, inc, before)) last = date;
+      return last;
     }
     const values = this.all(budget).filter((date) => {
       const cmp = Temporal.Instant.compare(date.toInstant(), before);
@@ -1799,8 +1294,7 @@ class CalendarRuleSource implements SourceQuery {
 
   constructor(private readonly spec: RuleSpec) {
     this.origin = periodLowerBound(nominal(spec.dtstart), spec);
-    this.unit = ({ YEARLY: 'years', MONTHLY: 'months', WEEKLY: 'weeks', DAILY: 'days',
-      HOURLY: 'hours', MINUTELY: 'minutes', SECONDLY: 'seconds' } as const)[spec.freq];
+    this.unit = PERIOD_UNITS[spec.freq];
     this.subdaily = ['HOURLY', 'MINUTELY', 'SECONDLY'].includes(spec.freq);
     const days = spec.freq === 'MONTHLY' && gregorianSkipDays(spec);
     this.monthShift = days && spec.skip === 'FORWARD' && days.some(day => day > 28) ? 1

@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import { cloneDate, isValidDate } from './internal/dateutil.ts';
 import { DateSource } from './internal/DateSource.ts';
 import type { QueryMethods } from './internal/options.ts';

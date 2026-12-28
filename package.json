@@ -64,15 +64,12 @@
     "coverage:badge": "node scripts/write-coverage-badge.mjs coverage-output.txt badges/coverage.json",
     "typecheck": "tsc -p tsconfig.json"
   },
-  "dependencies": {
-    "temporal-polyfill": "^1.0.9"
-  },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "tsdown": "^0.23.11",
     "typescript": "6.0.3"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=26.0.0"
   }
 }

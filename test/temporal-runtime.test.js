@@ -1,14 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
-import { dateToZdt, zdtToDate } from '../dist/time.mjs';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dateToZdt, toInstant, zdtToDate } from '../dist/time.mjs';
+import { RuleSource } from '../dist/engine.mjs';
+import { buildRuleSpec, normalizeOptions, parseRuleString } from '../dist/rule.mjs';
 
-test('public time helpers use native Temporal when available and retain the polyfill fallback', () => {
-  const provider = globalThis.Temporal ?? Temporal;
+test('time helpers use native Temporal through the second passage of a local hour', () => {
   const instant = new Date('2026-10-25T01:30:00Z');
   const value = dateToZdt(instant, 'Europe/Paris');
 
-  assert.ok(value instanceof provider.ZonedDateTime);
+  assert.ok(value instanceof globalThis.Temporal.ZonedDateTime);
+  assert.ok(toInstant(instant) instanceof globalThis.Temporal.Instant);
   assert.equal(value.toString(), '2026-10-25T02:30:00+01:00[Europe/Paris]');
   assert.equal(zdtToDate(value).toISOString(), instant.toISOString());
+});
+
+test('native query bounds preserve nanosecond precision and return native calendar values', () => {
+  const spec = buildRuleSpec(normalizeOptions(parseRuleString(
+    'DTSTART:20261228T112328Z\nRRULE:FREQ=YEARLY;RSCALE=HEBREW;BYMONTH=1;BYMONTHDAY=1;BYHOUR=9;COUNT=2',
+  )));
+  const source = new RuleSource(spec);
+  const bound = Temporal.Instant.from('2027-10-02T09:23:27.999999999Z');
+  const next = source.after(bound, false);
+  assert.ok(next instanceof Temporal.ZonedDateTime);
+  assert.equal(next.calendarId, 'hebrew');
+  assert.equal(toInstant(next).epochNanoseconds, bound.epochNanoseconds + 1n);
+  assert.ok(source.occursAt(next.toInstant()));
+  assert.equal(source.occursAt(bound), false);
+});
+
+test('the package and its emitted modules and declarations have no Temporal dependency', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(!manifest.dependencies?.['temporal-polyfill']);
+  const dist = new URL('../dist/', import.meta.url);
+  for (const file of readdirSync(dist).filter(name => /\.(mjs|d\.mts)$/.test(name))) {
+    assert.doesNotMatch(readFileSync(new URL(file, dist), 'utf8'), /temporal-(polyfill|spec|utils)/, file);
+  }
+});
+
+test('engine entry points explain the runtime requirement when Temporal is missing', () => {
+  execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict';
+    delete globalThis.Temporal;
+    for (const name of ['index', 'engine', 'time', 'rule', 'text']) {
+      await assert.rejects(import('./' + name + '.mjs'), /@rrulenet\\/core requires .*Temporal/);
+    }
+    assert.equal(globalThis.Temporal, undefined);
+  `], { cwd: new URL('../dist/', import.meta.url), stdio: 'pipe' });
 });

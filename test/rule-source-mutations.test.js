@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { CandidateBudget, RuleSource } from '../dist/engine.mjs';
 import { buildRuleSpec, normalizeOptions, parseRuleString } from '../dist/rule.mjs';
 

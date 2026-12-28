@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import {
   buildRuleSpecFromResolvedTemporalOptions,
   groomRuleOptions,

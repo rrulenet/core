@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { Temporal } from 'temporal-polyfill';
 
 import { datetime, Frequency, RRule, RRuleSet, rrulestr } from './support/compat.js';
 

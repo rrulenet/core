@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { DateSource, ElapsedSource, SetEngine } from '../dist/engine.mjs';
 import { QueryMethodsSource } from '../dist/index.mjs';
 

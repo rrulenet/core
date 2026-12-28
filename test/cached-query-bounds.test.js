@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { RuleSource } from '../dist/engine.mjs';
 
 test('cached COUNT queries preserve inclusive and exclusive bounds to the nanosecond', () => {

@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import { datetime } from './dateutil.ts';
 import { Frequency, type Options, type Skip } from './options.ts';
 import { Weekday } from './weekday.ts';

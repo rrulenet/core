@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import { isValidDate } from './dateutil.ts';
 import { Frequency, type ByMonth, type ByWeekday, type Options } from './options.ts';
 import { Weekday } from './weekday.ts';

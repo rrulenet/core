@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import type { QueryWindow, SourceQuery } from './spec.ts';
 import { isEmptyWindow, iterateWindowWithQueries } from './QueryWindow.ts';
 import { compareByInstant, dedupeByInstant } from './temporal.ts';

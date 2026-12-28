@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { CandidateBudget, RuleSource, SetEngine } from '../dist/engine.mjs';
 
 const stamp = value => value?.epochNanoseconds ?? null;

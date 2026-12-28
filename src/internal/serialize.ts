@@ -1,4 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
 import { dateToZdt } from './temporal.ts';
 import { Frequency, type ByWeekday, type Options } from './options.ts';
 import { Weekday } from './weekday.ts';

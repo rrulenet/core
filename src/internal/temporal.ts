@@ -1,4 +1,8 @@
-import { Temporal } from 'temporal-polyfill';
+/// <reference lib="esnext.temporal" preserve="true" />
+
+if (typeof globalThis.Temporal?.ZonedDateTime !== 'function') {
+  throw new Error('@rrulenet/core requires a runtime with native Temporal support (Node.js 26+).');
+}
 
 export function toInstant(date: Date | Temporal.ZonedDateTime): Temporal.Instant {
   return date instanceof Date ? Temporal.Instant.from(date.toISOString()) : date.toInstant();

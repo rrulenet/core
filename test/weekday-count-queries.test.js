@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { CandidateBudget, DateSource, ElapsedSource, RuleSource, SetEngine } from '../dist/engine.mjs';
 
 // Deliberately enumerate calendar days; do not reproduce the optimized cycle

@@ -47,8 +47,13 @@ Temporal-first API.
 npm install @rrulenet/core
 ```
 
-Requires Node.js 20 or later when used with Node. The engine uses native
-Temporal where available and the included polyfill otherwise.
+The engine uses the runtime’s native `globalThis.Temporal`. Use Node.js 26
+or later, or a browser or server runtime with Temporal enabled. Core has no
+runtime dependencies. If you are upgrading from 0.2.x, check that Temporal
+is available before importing the engine. The bundled fallback has been removed.
+
+For TypeScript, use version 6.0 or later. The declarations reference
+`esnext.temporal` so you can keep an earlier JavaScript target such as ES2022.
 
 ## Public entry points
 

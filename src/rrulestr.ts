@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import { parseRuleString, plainDateFromCompact } from './internal/parse.ts';
 import type { Options } from './internal/options.ts';
 import { parseContentLine } from './internal/contentLine.ts';

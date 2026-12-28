@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import type { ByMonthSpec, QueryWindow, RuleSpec, SourceQuery } from './spec.ts';
 import { isEmptyWindow, iterateWindowWithQueries } from './QueryWindow.ts';
 import { compareByInstant, dedupeByInstant, dedupeSortedByInstant } from './temporal.ts';
@@ -1130,8 +1128,7 @@ export class RuleSource implements SourceQuery {
 // A UTC ZonedDateTime is used only as a nominal calendar carrier. It is never
 // emitted: timezone resolution happens after nominal filtering and expansion.
 function nominal(value: Temporal.ZonedDateTime): Temporal.ZonedDateTime {
-  // Rehydrate at the public boundary: callers can use a different Temporal
-  // polyfill instance, whose objects are not branded by this module's runtime.
+  // Rehydrate at the public boundary to accept values from other Temporal implementations.
   return Temporal.PlainDateTime.from(value.toPlainDateTime().toString()).toZonedDateTime('UTC');
 }
 

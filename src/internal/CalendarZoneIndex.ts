@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 const DAY = 86_400_000_000_000n;
 const MAX = 8_640_000_000_000_000_000_000n;
 // Cover a year of local queries plus lookahead across the next seasonal change.

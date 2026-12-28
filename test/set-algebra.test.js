@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 
 import { SetAlgebra } from '../dist/index.mjs';
 import { datetime, Frequency, RRule, RRuleSet } from './support/compat.js';

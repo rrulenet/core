@@ -1,5 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
-
 import type { QueryWindow, SourceQuery } from './spec.ts';
 import { compareByInstant } from './temporal.ts';
 import { getToTextLocale, type TextMergeDescriptor, type ToTextOptions } from './text.ts';

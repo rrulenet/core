@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { RRule, rrulestr } from './support/compat.js';
 import { parseRuleString } from '../dist/rule.mjs';
 

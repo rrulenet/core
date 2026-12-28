@@ -1,4 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
 import { positionRanks } from './positionRanks.ts';
 import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
 import { DailyMonthIndex, type DailyMonthFilter } from './DailyMonthIndex.ts';

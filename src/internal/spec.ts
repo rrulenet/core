@@ -1,4 +1,5 @@
-import { Temporal } from 'temporal-polyfill';
+/// <reference lib="esnext.temporal" preserve="true" />
+
 import type { TextMergeDescriptor, ToTextOptions } from './text.ts';
 import type { CandidateBudget } from './SearchLimitError.ts';
 

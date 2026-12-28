@@ -1,4 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
 import type { QueryWindow, SourceQuery } from './spec.ts';
 import { CandidateBudget } from './SearchLimitError.ts';
 

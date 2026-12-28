@@ -1,5 +1,4 @@
-import { Temporal } from 'temporal-polyfill';
-
+import { dateToZdt } from './temporal.ts';
 import type { ByWeekday, Options } from './options.ts';
 import { Frequency } from './options.ts';
 import { Weekday } from './weekday.ts';
@@ -69,13 +68,9 @@ function getTzid(options: Options) {
   return options.tzid ?? 'UTC';
 }
 
-function toZdt(date: Date, tzid: string) {
-  return Temporal.Instant.from(date.toISOString()).toZonedDateTimeISO(tzid);
-}
-
 function dtstartZdt(options: Options) {
   if (!options.dtstart) return null;
-  return toZdt(options.dtstart, getTzid(options));
+  return dateToZdt(options.dtstart, getTzid(options));
 }
 
 function weekdayTokenFromOptions(options: Options) {

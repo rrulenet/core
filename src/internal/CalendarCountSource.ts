@@ -1,4 +1,3 @@
-import { Temporal } from 'temporal-polyfill';
 import { positionRanks } from './positionRanks.ts';
 import { CalendarZoneIndex } from './CalendarZoneIndex.ts';
 import type { CandidateBudget } from './SearchLimitError.ts';

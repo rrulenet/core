@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Temporal } from 'temporal-polyfill';
 import { ElapsedSource, RuleSource } from '../dist/engine.mjs';
 
 const instant = value => Temporal.Instant.from(value);

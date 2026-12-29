@@ -52,15 +52,19 @@ export type ResolvedTextLocale = ToTextLocaleDefinition & {
   code: string;
 };
 
+// Reuse the formatter across adjacent lists without retaining every custom locale.
+let lastListFormat: { locale: string; formatter: Intl.ListFormat } | undefined;
+
 export function joinList(parts: string[], conjunction: string, locale?: string) {
   if (parts.length === 0) return '';
   if (parts.length === 1) return parts[0]!;
   if (locale) {
     try {
-      return new Intl.ListFormat(locale, {
-        style: 'long',
-        type: 'conjunction',
-      }).format(parts);
+      if (lastListFormat?.locale !== locale || !(lastListFormat.formatter instanceof Intl.ListFormat)) {
+        const formatter = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' });
+        lastListFormat = { locale, formatter };
+      }
+      return lastListFormat.formatter.format(parts);
     } catch {
       // Fall through to deterministic manual formatting if Intl.ListFormat is unavailable.
     }

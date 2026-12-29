@@ -93,39 +93,50 @@ function isEverydayShortcut(weekdays: WeekdayValue[]) {
     && ALL_DAYS.every((token, index) => weekdays[index]?.weekday === WEEKDAY_TOKENS.indexOf(token));
 }
 
-function buildDisplayedTimes(options: Options, locale: ResolvedTextLocale) {
+// Return false if the locale omits a requested time phrase.
+function appendTime(
+  parts: string[],
+  options: Options,
+  locale: ResolvedTextLocale,
+  textOptions: ToTextOptions,
+): boolean {
+  const hours = asArray(options.byhour);
+  const minutes = asArray(options.byminute);
+  const seconds = asArray(options.bysecond);
+  const inheritHour = options.freq <= Frequency.DAILY && options.byhour === null;
+  if (!hours.length && !inheritHour) {
+    // Both selectors apply independently. Pairing list entries would lose combinations.
+    const minutePhrase = minutes.length
+      ? locale.minutesPhrase(joinList(minutes.map(String), locale.conjunction, locale.intl)).trim()
+      : '';
+    const secondPhrase = seconds.length
+      ? locale.secondsPhrase(joinList(seconds.map(String), locale.conjunction, locale.intl)).trim()
+      : '';
+    if (minutePhrase) parts.push(minutePhrase);
+    if (minutePhrase && secondPhrase) parts.push(locale.conjunction);
+    if (secondPhrase) parts.push(secondPhrase);
+    return (!minutes.length || Boolean(minutePhrase)) && (!seconds.length || Boolean(secondPhrase));
+  }
+
   const start = dtstartZdt(options);
   const startHour = start?.hour ?? 0;
   const startMinute = start?.minute ?? 0;
   const startSecond = start?.second ?? 0;
-  const dayOrLarger = options.freq <= Frequency.DAILY;
-  const hasExplicitTime = options.byhour !== null || options.byminute !== null || options.bysecond !== null;
-  const startHasTime = startHour !== 0 || startMinute !== 0 || startSecond !== 0;
-  const shouldDefaultTime = dayOrLarger && (hasExplicitTime || startHasTime);
+  if (!hours.length && options.byminute === null && options.bysecond === null
+    && !startHour && !startMinute && !startSecond) return true;
 
-  const hours = options.byhour !== null ? asArray(options.byhour) : (shouldDefaultTime ? [startHour] : []);
-  const minutes = hours.length
-    ? (options.byminute !== null ? asArray(options.byminute) : [startMinute])
-    : asArray(options.byminute);
-  const seconds = hours.length
-    ? (options.bysecond !== null ? asArray(options.bysecond) : [startSecond])
-    : (minutes.length ? asArray(options.bysecond) : asArray(options.bysecond));
-
-  if (hours.length) {
-    const resolvedMinutes = minutes.length ? minutes : [0];
-    const resolvedSeconds = seconds.length ? seconds : [0];
-    return {
-      kind: 'times' as const,
-      values: hours.flatMap((hour) => resolvedMinutes.flatMap((minute) => resolvedSeconds.map((second) => locale.formatWallTime(hour, minute, second)))),
-    };
+  const resolvedHours = hours.length ? hours : [startHour];
+  const resolvedMinutes = minutes.length ? minutes : [options.byminute === null ? startMinute : 0];
+  const resolvedSeconds = seconds.length ? seconds : [options.bysecond === null ? startSecond : 0];
+  const times = resolvedHours.flatMap((hour) => resolvedMinutes.flatMap((minute) =>
+    resolvedSeconds.map((second) => locale.formatWallTime(hour, minute, second))));
+  const phrase = locale.timePhrase(joinList(times, locale.conjunction, locale.intl)).trim();
+  if (!phrase) return false;
+  parts.push(phrase);
+  if (!textOptions.excludeTzAbbreviation && options.dtstart) {
+    parts.push(locale.tzAbbreviation(options.dtstart, getTzid(options)));
   }
-  if (minutes.length) {
-    return { kind: 'minutes' as const, values: minutes.map(String) };
-  }
-  if (seconds.length) {
-    return { kind: 'seconds' as const, values: seconds.map(String) };
-  }
-  return { kind: 'none' as const, values: [] };
+  return true;
 }
 
 function analyzeOptions(options: Options, textOptions: ToTextOptions = {}): TextAnalysis {
@@ -157,13 +168,11 @@ function analyzeOptions(options: Options, textOptions: ToTextOptions = {}): Text
     : weeklyEverydayShortcut
       ? locale.everyUnit(Frequency.DAILY, 1)
       : locale.everyUnit(options.freq, options.interval)];
-  let fullyConvertible = true;
   const monthdays = asArray(options.bymonthday);
   const months = asArray(options.bymonth);
   const byyearday = asArray(options.byyearday);
   const byweekno = asArray(options.byweekno);
   const bysetpos = asArray(options.bysetpos);
-  const displayedTime = buildDisplayedTimes(options, locale);
 
   if (weekdays.length && !(options.freq === Frequency.WEEKLY && isWeekdayShortcut(weekdays) && options.interval === 1) && !(options.freq === Frequency.WEEKLY && isEverydayShortcut(weekdays) && options.interval === 1)) {
     parts.push(locale.weekdaysPhrase(weekdays.map((value) => locale.formatWeekday(value))));
@@ -192,16 +201,7 @@ function analyzeOptions(options: Options, textOptions: ToTextOptions = {}): Text
     parts.push(locale.weekPhrase(joinList(byweekno.map(String), locale.conjunction, locale.intl)));
   }
 
-  if (displayedTime.kind === 'times' && displayedTime.values.length) {
-    parts.push(locale.timePhrase(joinList(displayedTime.values, locale.conjunction, locale.intl)));
-    if (!textOptions.excludeTzAbbreviation && options.dtstart) {
-      parts.push(locale.tzAbbreviation(options.dtstart, tzid));
-    }
-  } else if (displayedTime.kind === 'minutes' && displayedTime.values.length) {
-    parts.push(locale.minutesPhrase(joinList(displayedTime.values, locale.conjunction, locale.intl)));
-  } else if (displayedTime.kind === 'seconds' && displayedTime.values.length) {
-    parts.push(locale.secondsPhrase(joinList(displayedTime.values, locale.conjunction, locale.intl)));
-  }
+  let fullyConvertible = appendTime(parts, options, locale, textOptions);
 
   if (options.until) {
     parts.push(locale.untilPhrase(locale.formatDate(options.until, tzid)));
@@ -242,14 +242,8 @@ function describeRuleBaseWithoutWeekdays(options: Options, textOptions: ToTextOp
   const locale = resolveLocale(textOptions);
   const tzid = getTzid(options);
   const parts: string[] = [locale.everyUnit(options.freq, options.interval)];
-  const displayedTime = buildDisplayedTimes(options, locale);
 
-  if (displayedTime.kind === 'times' && displayedTime.values.length) {
-    parts.push(locale.timePhrase(joinList(displayedTime.values, locale.conjunction, locale.intl)));
-    if (!textOptions.excludeTzAbbreviation && options.dtstart) {
-      parts.push(locale.tzAbbreviation(options.dtstart, tzid));
-    }
-  }
+  appendTime(parts, options, locale, textOptions);
 
   if (options.until) {
     parts.push(locale.untilPhrase(locale.formatDate(options.until, tzid)));
@@ -264,18 +258,12 @@ function describeWeeklyMerge(options: Options, weekdays: string[], textOptions: 
   const locale = resolveLocale(textOptions);
   const mergedShortcut = locale.mergeWeekdayShortcut(weekdays);
   const tzid = getTzid(options);
-  const displayedTime = buildDisplayedTimes(options, locale);
   const parts = [
     locale.everyUnit(Frequency.WEEKLY, options.interval),
     locale.weekdaysPhrase(mergedShortcut ? [mergedShortcut] : weekdays),
   ];
 
-  if (displayedTime.kind === 'times' && displayedTime.values.length) {
-    parts.push(locale.timePhrase(joinList(displayedTime.values, locale.conjunction, locale.intl)));
-    if (!textOptions.excludeTzAbbreviation && options.dtstart) {
-      parts.push(locale.tzAbbreviation(options.dtstart, tzid));
-    }
-  }
+  appendTime(parts, options, locale, textOptions);
 
   if (options.until) {
     parts.push(locale.untilPhrase(locale.formatDate(options.until, tzid)));

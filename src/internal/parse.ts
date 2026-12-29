@@ -103,9 +103,9 @@ export function plainDateFromCompact(value: string): string | undefined {
 }
 
 function parseDtstartToken(token: string, result: Partial<Options>, dateTzid?: string) {
-  // Retain the historical DTSTART= form used inside a classic rule string.
+  // Legacy DTSTART= can follow a TZID that itself contains a colon.
   token = token.replace(/^DTSTART=/i, 'DTSTART:');
-  if (!token.includes(':')) token = token.replace(/=([^;=]+)$/, ':$1');
+  if (!token.includes(':') || /;TZID=[^;=]+=/i.test(token)) token = token.replace(/=([^;=]+)$/, ':$1');
   const { name, parameters, value } = parseContentLine(token);
   if (name !== 'DTSTART') return false;
   for (const [key, value] of parameters) {
@@ -140,7 +140,7 @@ export function parseRuleString(input: string, dateTzid?: string): Partial<Optio
       rule = line.slice(7);
     }
 
-    const embeddedDtstart = /(?:^|;)DTSTART(?:;TZID=([^:=;]+))?(?::|=)([^;]+)/i.exec(rule);
+    const embeddedDtstart = /(?:^|;)DTSTART(?:;TZID=[^;]+)?[:=][^;]+/i.exec(rule);
     if (embeddedDtstart) {
       parseDtstartToken(embeddedDtstart[0]!.replace(/^;/, ''), result, dateTzid);
       const before = rule.slice(0, embeddedDtstart.index).replace(/;$/, '');

@@ -11,6 +11,10 @@ export function parseContentLine(line: string): { name: string; parameters: Map<
       parts.push(line.slice(start, index));
       start = index + 1;
     } else if (char === ':') {
+      // Older serializers emitted TZID=±HH:MM without quotes. Only skip the
+      // internal colon when two minute digits end this exact parameter.
+      if ((line[index + 3] === ':' || line[index + 3] === ';') &&
+          /^TZID=[+-]\d{2}:\d{2}$/i.test(line.slice(start, index + 3))) continue;
       parts.push(line.slice(start, index));
       const name = parts.shift()!.toUpperCase();
       const parameters = new Map<string, string>();

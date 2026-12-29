@@ -48,10 +48,6 @@ function toCompactUtc(date: Date) {
   return date.toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
 }
 
-function toCompactLocal(date: Date, tzid: string) {
-  return dateToZdt(date, tzid).toString({ smallestUnit: 'second' }).replace(/[-:]/g, '').slice(0, 15);
-}
-
 /** Format an ISO calendar date as an iCalendar DATE value. */
 export function formatRfcDate(date: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new RangeError('Expected an ISO calendar date (YYYY-MM-DD)');
@@ -60,16 +56,15 @@ export function formatRfcDate(date: string): string {
 
 function formatDateWithZone(date: Date, tzid?: string | null) {
   if (date.getUTCMilliseconds()) throw new RangeError('RFC 5545 cannot preserve fractional seconds');
-  if (tzid) {
-    const value = dateToZdt(date, tzid);
-    if (value.toPlainDateTime().toZonedDateTime(tzid).epochNanoseconds !== value.epochNanoseconds) {
-      throw new RangeError('Local DTSTART cannot preserve an explicit second overlap passage');
-    }
+  if (!tzid || tzid.toUpperCase() === 'UTC') return `:${toCompactUtc(date)}`;
+  const value = dateToZdt(date, tzid);
+  const plain = value.toPlainDateTime();
+  if (plain.toZonedDateTime(tzid).epochNanoseconds !== value.epochNanoseconds) {
+    throw new RangeError('Local DTSTART cannot preserve an explicit second overlap passage');
   }
-  if (!tzid || tzid.toUpperCase() === 'UTC') {
-    return `:${toCompactUtc(date)}`;
-  }
-  return `;TZID=${tzid}:${toCompactLocal(date, tzid)}`;
+  const parameter = tzid.includes(':') ? `"${tzid}"` : tzid;
+  const local = plain.toString({ smallestUnit: 'second' }).replace(/[-:]/g, '');
+  return `;TZID=${parameter}:${local}`;
 }
 
 function formatUntil(date: Date) {

@@ -1,11 +1,19 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
 // Early Node 26 releases expose Temporal but cannot add years in non-ISO calendars.
-// Other runtimes can expose a Node compatibility version of their own.
+// Deno, Bun and Cloudflare Workers can report a Node compatibility version.
 function unsupportedNode(): boolean {
-  const runtime = (globalThis as { process?: { versions?: Record<string, string> } }).process;
+  const globals = globalThis as {
+    process?: { versions?: Record<string, string> };
+    Cloudflare?: { compatibilityFlags?: { nodejs_compat?: boolean } };
+  };
+  const runtime = globals.process;
   const versions = runtime?.versions;
-  if (!versions?.node || versions.deno || versions.bun || Object.prototype.toString.call(runtime) !== '[object process]') {
+  if (
+    !versions?.node || versions.deno || versions.bun ||
+    globals.Cloudflare?.compatibilityFlags?.nodejs_compat === true ||
+    Object.prototype.toString.call(runtime) !== '[object process]'
+  ) {
     return false;
   }
   const [major, minor] = versions.node.split('.').map(Number);

@@ -53,6 +53,7 @@ function checkRuntime(setup, shouldReject = false) {
     import assert from 'node:assert/strict';
     ${setup}
     const temporal = globalThis.Temporal;
+    await import('./options.mjs'); // This entry does not use Temporal.
     for (const name of ['index', 'engine', 'time', 'rule', 'text']) {
       const entry = import('./' + name + '.mjs');
       if (${shouldReject}) {
@@ -65,8 +66,33 @@ function checkRuntime(setup, shouldReject = false) {
   `], { cwd: new URL('../dist/', import.meta.url), stdio: 'pipe' });
 }
 
-test('engine entry points reject Node 26.4 even when Temporal exists', () => {
-  checkRuntime("Object.defineProperty(process.versions, 'node', { value: '26.4.0' });", true);
+function nodeVersion(version) {
+  return `Object.defineProperty(process.versions, 'node', { value: '${version}' });`;
+}
+
+test('engine entry points enforce the Node 26.5 minimum even when Temporal exists', () => {
+  for (const minor of [0, 1, 2, 3, 4]) checkRuntime(nodeVersion(`26.${minor}.0`), true);
+  for (const version of ['26.5.0', '26.13.0', '27.0.0']) checkRuntime(nodeVersion(version));
+});
+
+test('Workers with a Node-branded process still require Temporal', () => {
+  for (const version of ['22.23.4', '24.22.2']) {
+    const worker = `
+      ${nodeVersion(version)}
+      globalThis.Cloudflare = { compatibilityFlags: { nodejs_compat: true } };
+    `;
+    checkRuntime(worker);
+    checkRuntime(worker + 'delete globalThis.Temporal;', true);
+  }
+});
+
+test('unrelated Cloudflare globals do not bypass the Node minimum', () => {
+  for (const flags of ['{}', '{ nodejs_compat: false }']) {
+    checkRuntime(`
+      ${nodeVersion('26.4.0')}
+      globalThis.Cloudflare = { compatibilityFlags: ${flags} };
+    `, true);
+  }
 });
 
 test('engine entry points explain the runtime requirement when Temporal is missing', () => {
@@ -78,7 +104,7 @@ test('native Temporal works without Node and with compatibility versions', () =>
   checkRuntime("globalThis.process = { versions: { node: '22.0.0' } };");
   for (const runtime of ['deno', 'bun']) {
     checkRuntime(`
-      Object.defineProperty(process.versions, 'node', { value: '22.0.0' });
+      ${nodeVersion('22.0.0')}
       process.versions.${runtime} = '1.0.0';
     `);
   }

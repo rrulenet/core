@@ -47,10 +47,14 @@ Temporal-first API.
 npm install @rrulenet/core
 ```
 
-The engine uses the runtime’s native `globalThis.Temporal`. Use Node.js 26
-or later, or a browser or server runtime with Temporal enabled. Core has no
-runtime dependencies. If you are upgrading from 0.2.x, check that Temporal
-is available before importing the engine. The bundled fallback has been removed.
+The engine uses the runtime’s native `globalThis.Temporal`. Use Node.js 26.5.0
+or later, or a browser or server runtime with native Temporal. Earlier Node.js
+26 releases expose Temporal but cannot add years in calendars such as Hebrew,
+Chinese and Indian. The engine checks the Node.js version at import time.
+
+Core has no runtime dependencies. If you are upgrading from 0.2.x, check that
+Temporal is available before importing the engine. The bundled fallback has
+been removed.
 
 For TypeScript, use version 6.0 or later. The declarations reference
 `esnext.temporal` so you can keep an earlier JavaScript target such as ES2022.

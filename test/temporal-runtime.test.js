@@ -39,13 +39,47 @@ test('the package and its emitted modules and declarations have no Temporal depe
   }
 });
 
-test('engine entry points explain the runtime requirement when Temporal is missing', () => {
-  execFileSync(process.execPath, ['--input-type=module', '--eval', `
+test('native Temporal can advance non-ISO calendars by months and years', () => {
+  const start = Temporal.Instant.from('2026-12-28T11:23:28Z').toZonedDateTimeISO('UTC');
+  for (const calendar of ['hebrew', 'chinese', 'indian']) {
+    const date = start.withCalendar(calendar);
+    assert.equal(date.add({ years: 1 }).year, date.year + 1);
+    assert.notEqual(date.add({ months: 1 }).monthCode, date.monthCode);
+  }
+});
+
+function checkRuntime(setup, shouldReject = false) {
+  execFileSync(process.execPath, ['--input-type=module', '--eval', String.raw`
     import assert from 'node:assert/strict';
-    delete globalThis.Temporal;
+    ${setup}
+    const temporal = globalThis.Temporal;
     for (const name of ['index', 'engine', 'time', 'rule', 'text']) {
-      await assert.rejects(import('./' + name + '.mjs'), /@rrulenet\\/core requires .*Temporal/);
+      const entry = import('./' + name + '.mjs');
+      if (${shouldReject}) {
+        await assert.rejects(entry, /@rrulenet\/core requires .*Temporal.*Node\.js 26\.5\.0 or later/);
+      } else {
+        await entry;
+      }
     }
-    assert.equal(globalThis.Temporal, undefined);
+    assert.equal(globalThis.Temporal, temporal);
   `], { cwd: new URL('../dist/', import.meta.url), stdio: 'pipe' });
+}
+
+test('engine entry points reject Node 26.4 even when Temporal exists', () => {
+  checkRuntime("Object.defineProperty(process.versions, 'node', { value: '26.4.0' });", true);
+});
+
+test('engine entry points explain the runtime requirement when Temporal is missing', () => {
+  checkRuntime('delete globalThis.Temporal;', true);
+});
+
+test('native Temporal works without Node and with compatibility versions', () => {
+  checkRuntime('delete globalThis.process;');
+  checkRuntime("globalThis.process = { versions: { node: '22.0.0' } };");
+  for (const runtime of ['deno', 'bun']) {
+    checkRuntime(`
+      Object.defineProperty(process.versions, 'node', { value: '22.0.0' });
+      process.versions.${runtime} = '1.0.0';
+    `);
+  }
 });

@@ -1,7 +1,19 @@
 /// <reference lib="esnext.temporal" preserve="true" />
 
-if (typeof globalThis.Temporal?.ZonedDateTime !== 'function') {
-  throw new Error('@rrulenet/core requires a runtime with native Temporal support (Node.js 26+).');
+// Early Node 26 releases expose Temporal but cannot add years in non-ISO calendars.
+// Other runtimes can expose a Node compatibility version of their own.
+function unsupportedNode(): boolean {
+  const runtime = (globalThis as { process?: { versions?: Record<string, string> } }).process;
+  const versions = runtime?.versions;
+  if (!versions?.node || versions.deno || versions.bun || Object.prototype.toString.call(runtime) !== '[object process]') {
+    return false;
+  }
+  const [major, minor] = versions.node.split('.').map(Number);
+  return major < 26 || (major === 26 && minor < 5);
+}
+
+if (typeof globalThis.Temporal?.ZonedDateTime !== 'function' || unsupportedNode()) {
+  throw new Error('@rrulenet/core requires native Temporal support (Node.js 26.5.0 or later).');
 }
 
 export function toInstant(date: Date | Temporal.ZonedDateTime): Temporal.Instant {

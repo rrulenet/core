@@ -29,12 +29,18 @@ jobs:
       - run: npm ci --ignore-scripts --workspaces=false
       - run: npm run typecheck
       - run: npm run build
-      - name: Check native Temporal types for ES2022 consumers
+      - name: Check declarations for ES2022 consumers
         if: matrix.timezone == 'UTC'
         run: |
+          tsc=node_modules/.bin/tsc
+          if [[ "${{ matrix.runtime }}" == minimum ]]; then
+            npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --no-save typescript@6.0.3
+            tsc="$RUNNER_TEMP/consumer/node_modules/.bin/tsc"
+          fi
+          "$tsc" --version
           # Check each declaration graph independently so one cannot supply the other's lib reference.
           for entry in engine time; do
-            node_modules/.bin/tsc --ignoreConfig --strict --noEmit --target es2022 --module nodenext "dist/$entry.d.mts"
+            "$tsc" --ignoreConfig --strict --noEmit --target es2022 --module nodenext "dist/$entry.d.mts"
           done
       - name: Test compiled artifacts with native Temporal
         run: node --test test/*.test.js
